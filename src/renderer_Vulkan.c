@@ -598,6 +598,31 @@ static GPU_bool create_swapchain(VkContextData* cdata, GPU_InitFlagEnum flags)
 }
 
 
+// The swapchain reads the flags each time it is created
+GPU_bool gpu_vulkan_set_swap_interval(GPU_Renderer* renderer, int interval)
+{
+    GPU_InitFlagEnum flags = renderer->GPU_init_flags & ~(GPU_INIT_ENABLE_VSYNC | GPU_INIT_DISABLE_VSYNC);
+
+    if(interval == 0)
+        flags |= GPU_INIT_DISABLE_VSYNC;
+    else if(interval == 1)
+        flags |= GPU_INIT_ENABLE_VSYNC;
+    else if(interval != -1)
+        return GPU_FALSE;
+    if(flags == renderer->GPU_init_flags)
+        return GPU_TRUE;
+    renderer->GPU_init_flags = flags;
+    flush_batch();
+    return create_swapchain((VkContextData*)renderer->current_context_target->context->data, flags);
+}
+
+int gpu_vulkan_max_texture_size(void)
+{
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(vk.physical, &props);
+    return (int)SDL_min(props.limits.maxImageDimension2D, 32767u);  // Image sizes are 16 bits
+}
+
 /* ---------------------------------------------------------------- targets */
 
 // Recreates the screen image when the drawable size changes and updates the sizes of the target
