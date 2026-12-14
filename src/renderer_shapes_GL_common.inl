@@ -1038,6 +1038,9 @@ static void Polyline(GPU_Renderer* renderer, GPU_Target* target, unsigned int nu
 		last_vert--;
 	}
 	
+	// A triangle strip cannot be appended to a pending one: they would be joined by a stray stroke
+	renderer->impl->FlushBlitBuffer(renderer);
+
 	BEGIN_UNTEXTURED("GPU_Polygon", GL_TRIANGLE_STRIP, num_v, num_i );
 	
 	int i = 0;
