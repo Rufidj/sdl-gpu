@@ -3,29 +3,7 @@
 static GPU_bool SDLCALL vk_SetActiveTarget(GPU_Renderer* renderer, GPU_Target* target) { (void)renderer; (void)target; GPU_PushErrorCode("SetActiveTarget", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); return 0; }
 static GPU_Target* SDLCALL vk_CreateAliasTarget(GPU_Renderer* renderer, GPU_Target* target) { (void)renderer; (void)target; GPU_PushErrorCode("CreateAliasTarget", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); return 0; }
 static GPU_bool SDLCALL vk_AddDepthBuffer(GPU_Renderer* renderer, GPU_Target* target) { (void)renderer; (void)target; GPU_PushErrorCode("AddDepthBuffer", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); return 0; }
-static GPU_Image* SDLCALL vk_CreateImage(GPU_Renderer* renderer, Uint16 w, Uint16 h, GPU_FormatEnum format) { (void)renderer; (void)w; (void)h; (void)format; GPU_PushErrorCode("CreateImage", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); return 0; }
 static GPU_Image* SDLCALL vk_CreateImageUsingTexture(GPU_Renderer* renderer, GPU_TextureHandle handle, GPU_bool take_ownership) { (void)renderer; (void)handle; (void)take_ownership; GPU_PushErrorCode("CreateImageUsingTexture", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); return 0; }
-static GPU_Image* SDLCALL vk_CreateAliasImage(GPU_Renderer* renderer, GPU_Image* image) { (void)renderer; (void)image; GPU_PushErrorCode("CreateAliasImage", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); return 0; }
-static GPU_bool SDLCALL vk_SaveImage(GPU_Renderer* renderer, GPU_Image* image, const char* filename, GPU_FileFormatEnum format) { (void)renderer; (void)image; (void)filename; (void)format; GPU_PushErrorCode("SaveImage", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); return 0; }
-static GPU_Image* SDLCALL vk_CopyImage(GPU_Renderer* renderer, GPU_Image* image) { (void)renderer; (void)image; GPU_PushErrorCode("CopyImage", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); return 0; }
-static void SDLCALL vk_UpdateImage(GPU_Renderer* renderer, GPU_Image* image, const GPU_Rect* image_rect, SDL_Surface* surface, const GPU_Rect* surface_rect) { (void)renderer; (void)image; (void)image_rect; (void)surface; (void)surface_rect; GPU_PushErrorCode("UpdateImage", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_UpdateImageBytes(GPU_Renderer* renderer, GPU_Image* image, const GPU_Rect* image_rect, const unsigned char* bytes, int bytes_per_row) { (void)renderer; (void)image; (void)image_rect; (void)bytes; (void)bytes_per_row; GPU_PushErrorCode("UpdateImageBytes", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static GPU_bool SDLCALL vk_ReplaceImage(GPU_Renderer* renderer, GPU_Image* image, SDL_Surface* surface, const GPU_Rect* surface_rect) { (void)renderer; (void)image; (void)surface; (void)surface_rect; GPU_PushErrorCode("ReplaceImage", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); return 0; }
-static GPU_Image* SDLCALL vk_CopyImageFromSurface(GPU_Renderer* renderer, SDL_Surface* surface, GPU_Rect *surface_rect) { (void)renderer; (void)surface; (void)surface_rect; GPU_PushErrorCode("CopyImageFromSurface", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); return 0; }
-static GPU_Image* SDLCALL vk_CopyImageFromTarget(GPU_Renderer* renderer, GPU_Target* target) { (void)renderer; (void)target; GPU_PushErrorCode("CopyImageFromTarget", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); return 0; }
-static SDL_Surface* SDLCALL vk_CopySurfaceFromImage(GPU_Renderer* renderer, GPU_Image* image) { (void)renderer; (void)image; GPU_PushErrorCode("CopySurfaceFromImage", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); return 0; }
-static void SDLCALL vk_FreeImage(GPU_Renderer* renderer, GPU_Image* image) { (void)renderer; (void)image; GPU_PushErrorCode("FreeImage", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static GPU_Target* SDLCALL vk_GetTarget(GPU_Renderer* renderer, GPU_Image* image) { (void)renderer; (void)image; GPU_PushErrorCode("GetTarget", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); return 0; }
-static void SDLCALL vk_Blit(GPU_Renderer* renderer, GPU_Image* image, GPU_Rect* src_rect, GPU_Target* target, float x, float y) { (void)renderer; (void)image; (void)src_rect; (void)target; (void)x; (void)y; GPU_PushErrorCode("Blit", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_BlitRotate(GPU_Renderer* renderer, GPU_Image* image, GPU_Rect* src_rect, GPU_Target* target, float x, float y, float degrees) { (void)renderer; (void)image; (void)src_rect; (void)target; (void)x; (void)y; (void)degrees; GPU_PushErrorCode("BlitRotate", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_BlitScale(GPU_Renderer* renderer, GPU_Image* image, GPU_Rect* src_rect, GPU_Target* target, float x, float y, float scaleX, float scaleY) { (void)renderer; (void)image; (void)src_rect; (void)target; (void)x; (void)y; (void)scaleX; (void)scaleY; GPU_PushErrorCode("BlitScale", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_BlitTransform(GPU_Renderer* renderer, GPU_Image* image, GPU_Rect* src_rect, GPU_Target* target, float x, float y, float degrees, float scaleX, float scaleY) { (void)renderer; (void)image; (void)src_rect; (void)target; (void)x; (void)y; (void)degrees; (void)scaleX; (void)scaleY; GPU_PushErrorCode("BlitTransform", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_BlitTransformX(GPU_Renderer* renderer, GPU_Image* image, GPU_Rect* src_rect, GPU_Target* target, float x, float y, float pivot_x, float pivot_y, float degrees, float scaleX, float scaleY) { (void)renderer; (void)image; (void)src_rect; (void)target; (void)x; (void)y; (void)pivot_x; (void)pivot_y; (void)degrees; (void)scaleX; (void)scaleY; GPU_PushErrorCode("BlitTransformX", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_PrimitiveBatchV(GPU_Renderer* renderer, GPU_Image* image, GPU_Target* target, GPU_PrimitiveEnum primitive_type, unsigned short num_vertices, void* values, unsigned int num_indices, unsigned short* indices, GPU_BatchFlagEnum flags) { (void)renderer; (void)image; (void)target; (void)primitive_type; (void)num_vertices; (void)values; (void)num_indices; (void)indices; (void)flags; GPU_PushErrorCode("PrimitiveBatchV", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_GenerateMipmaps(GPU_Renderer* renderer, GPU_Image* image) { (void)renderer; (void)image; GPU_PushErrorCode("GenerateMipmaps", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static SDL_Color SDLCALL vk_GetPixel(GPU_Renderer* renderer, GPU_Target* target, Sint16 x, Sint16 y) { (void)renderer; (void)target; (void)x; (void)y; GPU_PushErrorCode("GetPixel", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); { SDL_Color r; memset(&r, 0, sizeof(r)); return r; } }
-static void SDLCALL vk_SetImageFilter(GPU_Renderer* renderer, GPU_Image* image, GPU_FilterEnum filter) { (void)renderer; (void)image; (void)filter; GPU_PushErrorCode("SetImageFilter", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_SetWrapMode(GPU_Renderer* renderer, GPU_Image* image, GPU_WrapEnum wrap_mode_x, GPU_WrapEnum wrap_mode_y) { (void)renderer; (void)image; (void)wrap_mode_x; (void)wrap_mode_y; GPU_PushErrorCode("SetWrapMode", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
 static GPU_TextureHandle SDLCALL vk_GetTextureHandle(GPU_Renderer* renderer, GPU_Image* image) { (void)renderer; (void)image; GPU_PushErrorCode("GetTextureHandle", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); return 0; }
 static Uint32 SDLCALL vk_CreateShaderProgram(GPU_Renderer* renderer) { (void)renderer; GPU_PushErrorCode("CreateShaderProgram", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); return 0; }
 static void SDLCALL vk_FreeShaderProgram(GPU_Renderer* renderer, Uint32 program_object) { (void)renderer; (void)program_object; GPU_PushErrorCode("FreeShaderProgram", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
@@ -85,29 +63,7 @@ static void vk_set_stubs(GPU_RendererImpl* impl)
     impl->SetActiveTarget = &vk_SetActiveTarget;
     impl->CreateAliasTarget = &vk_CreateAliasTarget;
     impl->AddDepthBuffer = &vk_AddDepthBuffer;
-    impl->CreateImage = &vk_CreateImage;
     impl->CreateImageUsingTexture = &vk_CreateImageUsingTexture;
-    impl->CreateAliasImage = &vk_CreateAliasImage;
-    impl->SaveImage = &vk_SaveImage;
-    impl->CopyImage = &vk_CopyImage;
-    impl->UpdateImage = &vk_UpdateImage;
-    impl->UpdateImageBytes = &vk_UpdateImageBytes;
-    impl->ReplaceImage = &vk_ReplaceImage;
-    impl->CopyImageFromSurface = &vk_CopyImageFromSurface;
-    impl->CopyImageFromTarget = &vk_CopyImageFromTarget;
-    impl->CopySurfaceFromImage = &vk_CopySurfaceFromImage;
-    impl->FreeImage = &vk_FreeImage;
-    impl->GetTarget = &vk_GetTarget;
-    impl->Blit = &vk_Blit;
-    impl->BlitRotate = &vk_BlitRotate;
-    impl->BlitScale = &vk_BlitScale;
-    impl->BlitTransform = &vk_BlitTransform;
-    impl->BlitTransformX = &vk_BlitTransformX;
-    impl->PrimitiveBatchV = &vk_PrimitiveBatchV;
-    impl->GenerateMipmaps = &vk_GenerateMipmaps;
-    impl->GetPixel = &vk_GetPixel;
-    impl->SetImageFilter = &vk_SetImageFilter;
-    impl->SetWrapMode = &vk_SetWrapMode;
     impl->GetTextureHandle = &vk_GetTextureHandle;
     impl->CreateShaderProgram = &vk_CreateShaderProgram;
     impl->FreeShaderProgram = &vk_FreeShaderProgram;

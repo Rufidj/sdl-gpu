@@ -3,7 +3,11 @@
    libvulkan is loaded at run time through SDL, so there is nothing to link against.
    The window target is drawn into an offscreen image that is copied to the swapchain
    on flip: its contents survive the flip, can be read back and use the same format as
-   any other image.  Commands are recorded into one command buffer per frame. */
+   any other image.  Commands are recorded into one command buffer per frame.
+
+   Images store their rows in the same order as OpenGL (the window is flipped when it
+   is presented), so matrices, viewports and clip rects work as in the GL renderers.
+   All images stay in VK_IMAGE_LAYOUT_GENERAL. */
 
 #include "SDL_gpu.h"
 #include "SDL_gpu_RendererImpl.h"
@@ -20,6 +24,8 @@ void GPU_FreeRenderer_Vulkan(GPU_Renderer* renderer) { (void)renderer; }
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include <string.h>
+#include <math.h>
+#include "renderer_Vulkan_spirv.h"
 
 #define VK_GLOBAL_FUNCTIONS(X) X(vkCreateInstance)
 
@@ -39,8 +45,14 @@ void GPU_FreeRenderer_Vulkan(GPU_Renderer* renderer) { (void)renderer; }
     X(vkBindImageMemory) X(vkCreateImageView) X(vkDestroyImageView) X(vkCreateBuffer) X(vkDestroyBuffer) \
     X(vkGetBufferMemoryRequirements) X(vkBindBufferMemory) X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) \
     X(vkUnmapMemory) X(vkCreateRenderPass) X(vkDestroyRenderPass) X(vkCreateFramebuffer) X(vkDestroyFramebuffer) \
-    X(vkCmdPipelineBarrier) X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) X(vkCmdClearAttachments) \
-    X(vkCmdBlitImage) X(vkCmdCopyImageToBuffer)
+    X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) X(vkCmdClearAttachments) \
+    X(vkCmdBlitImage) X(vkCmdCopyImageToBuffer) X(vkCmdCopyBufferToImage) X(vkCmdCopyImage) X(vkCmdClearColorImage) \
+    X(vkCmdPipelineBarrier) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) \
+    X(vkCmdDrawIndexed) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdPushConstants) X(vkCreateShaderModule) \
+    X(vkDestroyShaderModule) X(vkCreateGraphicsPipelines) X(vkDestroyPipeline) X(vkCreatePipelineLayout) \
+    X(vkDestroyPipelineLayout) X(vkCreateDescriptorSetLayout) X(vkDestroyDescriptorSetLayout) X(vkCreateDescriptorPool) \
+    X(vkDestroyDescriptorPool) X(vkAllocateDescriptorSets) X(vkFreeDescriptorSets) X(vkUpdateDescriptorSets) \
+    X(vkCreateSampler) X(vkDestroySampler)
 
 #define VK_DECLARE(f) static PFN_##f f;
 static PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;
@@ -51,6 +63,54 @@ VK_DEVICE_FUNCTIONS(VK_DECLARE)
 #define FRAMES_IN_FLIGHT 2
 #define MAX_SWAPCHAIN_IMAGES 8
 #define TARGET_FORMAT VK_FORMAT_R8G8B8A8_UNORM
+#define ARENA_CHUNK_SIZE (8 * 1024 * 1024)
+#define MAX_BATCH_QUADS 16383
+#define MAX_DESCRIPTOR_POOLS 64
+#define SETS_PER_POOL 512
+#define FLOATS_PER_VERTEX 9  // x y z, s t, r g b a
+
+// The Vulkan objects of an image
+typedef struct VkRes
+{
+    VkImage image;
+    VkDeviceMemory memory;
+    VkImageView view;         // All mip levels, for sampling
+    VkImageView target_view;  // First level, for drawing
+    VkFramebuffer framebuffer;
+    int w, h;
+    Uint32 levels;
+} VkRes;
+
+// What GPU_Image::data points to (shared by alias images)
+typedef struct VkTex
+{
+    VkRes res;
+    VkDescriptorSet set;
+    VkDescriptorPool set_pool;
+    int sampler_key;
+    int refcount;
+    GPU_bool opaque;  // RGB image: alpha is always 1
+    struct VkTex* prev;
+    struct VkTex* next;
+} VkTex;
+
+// Memory written by the CPU during a frame: vertices, indices and pixel uploads
+typedef struct VkChunk
+{
+    VkBuffer buffer;
+    VkDeviceMemory memory;
+    Uint8* map;
+    VkDeviceSize size, used;
+    struct VkChunk* next;
+} VkChunk;
+
+// Objects to destroy once the frame that may be using them has finished
+typedef struct VkGarbage
+{
+    VkRes res;
+    VkDescriptorPool set_pool;
+    VkDescriptorSet set;
+} VkGarbage;
 
 typedef struct VkFrame
 {
@@ -58,17 +118,17 @@ typedef struct VkFrame
     VkCommandBuffer cmd;
     VkFence fence;
     VkSemaphore acquired;
+    VkChunk* chunks;
+    VkChunk* chunk;
+    VkGarbage* garbage;
+    int num_garbage, max_garbage;
 } VkFrame;
 
-typedef struct VkImageData
+typedef struct VkPipelineKey
 {
-    VkImage image;
-    VkDeviceMemory memory;
-    VkImageView view;
-    VkFramebuffer framebuffer;
-    int w, h;
-    GPU_bool initialized;  // Has left VK_IMAGE_LAYOUT_UNDEFINED
-} VkImageData;
+    int textured, topology, blending, opaque;
+    int source_color, dest_color, source_alpha, dest_alpha, color_equation, alpha_equation;
+} VkPipelineKey;
 
 typedef struct VkContextData
 {
@@ -79,7 +139,7 @@ typedef struct VkContextData
     VkSemaphore rendered[MAX_SWAPCHAIN_IMAGES];
     Uint32 num_images;
     VkExtent2D extent;
-    VkImageData screen;
+    VkTex screen;
 } VkContextData;
 
 static struct
@@ -94,7 +154,33 @@ static struct
     VkFrame frames[FRAMES_IN_FLIGHT];
     int frame;
     GPU_bool recording;
-    VkImageData* pass_image;  // Image of the open render pass, or NULL
+    VkTex* pass_tex;  // Image of the open render pass, or NULL
+    VkTex* textures;  // Live textures, to destroy the ones never freed
+
+    VkDescriptorSetLayout set_layout;
+    VkPipelineLayout layout;
+    VkShaderModule vertex, textured, untextured;
+    VkDescriptorPool pools[MAX_DESCRIPTOR_POOLS];
+    int pool_used[MAX_DESCRIPTOR_POOLS];
+    int num_pools;
+    VkSampler samplers[4][3][3];
+    VkPipelineKey* keys;
+    VkPipeline* pipelines;
+    int num_pipelines, last_pipeline;
+    VkBuffer quad_indices;
+    VkDeviceMemory quad_indices_memory;
+
+    // Consecutive quads with the same state, not yet recorded
+    struct
+    {
+        GPU_Target* target;  // NULL when there is nothing pending
+        VkPipeline pipeline;
+        VkDescriptorSet set;
+        GPU_Rect viewport;
+        VkBuffer buffer;
+        VkDeviceSize offset;
+        Uint32 quads;
+    } batch;
     SDL_bool loaded_library;
 } vk;
 
@@ -251,7 +337,7 @@ static GPU_bool create_frames(void)
 static GPU_bool create_render_pass(void)
 {
     VkAttachmentDescription color = { 0 };
-    VkAttachmentReference ref = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+    VkAttachmentReference ref = { 0, VK_IMAGE_LAYOUT_GENERAL };
     VkSubpassDescription subpass = { 0 };
     VkRenderPassCreateInfo info = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
 
@@ -261,7 +347,7 @@ static GPU_bool create_render_pass(void)
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     color.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    color.initialLayout = color.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    color.initialLayout = color.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
     subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     subpass.colorAttachmentCount = 1;
     subpass.pColorAttachments = &ref;
@@ -272,18 +358,47 @@ static GPU_bool create_render_pass(void)
     return vk_check(vkCreateRenderPass(vk.device, &info, NULL, &vk.pass), "vkCreateRenderPass");
 }
 
+
+
+static void flush_batch(void);
+static VkTex* target_tex(GPU_Target* target);
+static VkRect2D clip_area(GPU_Renderer* renderer, GPU_Target* target, const VkTex* tex);
+static void SDLCALL vk_FreeTarget(GPU_Renderer* renderer, GPU_Target* target);
+
+#include "renderer_Vulkan_images.inl"
+#include "renderer_Vulkan_draw.inl"
+
 static void destroy_device(void)
 {
     int i;
     if(vk.device != VK_NULL_HANDLE)
     {
         vkDeviceWaitIdle(vk.device);
+        while(vk.textures != NULL)  // Images the application did not free
+        {
+            VkTex* tex = vk.textures;
+            vk.textures = tex->next;
+            destroy_resources(&tex->res);
+            SDL_free(tex);
+        }
         for(i = 0; i < FRAMES_IN_FLIGHT; i++)
         {
+            VkChunk* chunk = vk.frames[i].chunks;
+            collect_garbage(&vk.frames[i]);
+            SDL_free(vk.frames[i].garbage);
+            while(chunk != NULL)
+            {
+                VkChunk* next = chunk->next;
+                vkDestroyBuffer(vk.device, chunk->buffer, NULL);
+                vkFreeMemory(vk.device, chunk->memory, NULL);
+                SDL_free(chunk);
+                chunk = next;
+            }
             vkDestroySemaphore(vk.device, vk.frames[i].acquired, NULL);
             vkDestroyFence(vk.device, vk.frames[i].fence, NULL);
             vkDestroyCommandPool(vk.device, vk.frames[i].pool, NULL);
         }
+        destroy_draw_resources();
         vkDestroyRenderPass(vk.device, vk.pass, NULL);
         vkDestroyDevice(vk.device, NULL);
     }
@@ -294,164 +409,7 @@ static void destroy_device(void)
     memset(&vk, 0, sizeof(vk));
 }
 
-
-/* ---------------------------------------------------------------- command recording */
-
-static VkCommandBuffer commands(void)
-{
-    VkFrame* f = &vk.frames[vk.frame];
-    if(!vk.recording)
-    {
-        VkCommandBufferBeginInfo begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
-        vkWaitForFences(vk.device, 1, &f->fence, VK_TRUE, UINT64_MAX);
-        vkResetCommandBuffer(f->cmd, 0);
-        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkBeginCommandBuffer(f->cmd, &begin);
-        vk.recording = GPU_TRUE;
-    }
-    return f->cmd;
-}
-
-static void image_barrier(VkImage image, VkImageLayout from, VkImageLayout to)
-{
-    VkImageMemoryBarrier barrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
-    barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-    barrier.oldLayout = from;
-    barrier.newLayout = to;
-    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = image;
-    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    barrier.subresourceRange.levelCount = barrier.subresourceRange.layerCount = 1;
-    vkCmdPipelineBarrier(commands(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                         0, 0, NULL, 0, NULL, 1, &barrier);
-}
-
-static void end_pass(void)
-{
-    if(vk.pass_image != NULL)
-    {
-        vkCmdEndRenderPass(vk.frames[vk.frame].cmd);
-        vk.pass_image = NULL;
-    }
-}
-
-static void prepare_image(VkImageData* image)
-{
-    if(!image->initialized)
-    {
-        image_barrier(image->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        image->initialized = GPU_TRUE;
-    }
-}
-
-static void begin_pass(VkImageData* image)
-{
-    VkRenderPassBeginInfo begin = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
-    if(vk.pass_image == image)
-        return;
-    end_pass();
-    prepare_image(image);
-    begin.renderPass = vk.pass;
-    begin.framebuffer = image->framebuffer;
-    begin.renderArea.extent.width = image->w;
-    begin.renderArea.extent.height = image->h;
-    vkCmdBeginRenderPass(commands(), &begin, VK_SUBPASS_CONTENTS_INLINE);
-    vk.pass_image = image;
-}
-
-// Sends the recorded commands to the GPU. 'wait' and 'signal' may be null.
-static GPU_bool submit(VkSemaphore wait, VkSemaphore signal)
-{
-    VkFrame* f = &vk.frames[vk.frame];
-    VkSubmitInfo info = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
-    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-
-    commands();
-    end_pass();
-    vkEndCommandBuffer(f->cmd);
-    vk.recording = GPU_FALSE;
-    info.commandBufferCount = 1;
-    info.pCommandBuffers = &f->cmd;
-    if(wait != VK_NULL_HANDLE)
-    {
-        info.waitSemaphoreCount = 1;
-        info.pWaitSemaphores = &wait;
-        info.pWaitDstStageMask = &stage;
-    }
-    if(signal != VK_NULL_HANDLE)
-    {
-        info.signalSemaphoreCount = 1;
-        info.pSignalSemaphores = &signal;
-    }
-    vkResetFences(vk.device, 1, &f->fence);
-    return vk_check(vkQueueSubmit(vk.queue, 1, &info, f->fence), "vkQueueSubmit");
-}
-
-
-/* ---------------------------------------------------------------- images and swapchain */
-
-static int memory_type(Uint32 allowed, VkMemoryPropertyFlags wanted)
-{
-    Uint32 i;
-    for(i = 0; i < vk.memory.memoryTypeCount; i++)
-    {
-        if((allowed & (1u << i)) && (vk.memory.memoryTypes[i].propertyFlags & wanted) == wanted)
-            return (int)i;
-    }
-    return -1;
-}
-
-static void destroy_image(VkImageData* image)
-{
-    vkDestroyFramebuffer(vk.device, image->framebuffer, NULL);
-    vkDestroyImageView(vk.device, image->view, NULL);
-    vkDestroyImage(vk.device, image->image, NULL);
-    vkFreeMemory(vk.device, image->memory, NULL);
-    memset(image, 0, sizeof(*image));
-}
-
-static GPU_bool create_image(VkImageData* image, int w, int h)
-{
-    VkImageCreateInfo info = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
-    VkMemoryRequirements req;
-    VkMemoryAllocateInfo alloc = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
-    VkImageViewCreateInfo view = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-    VkFramebufferCreateInfo framebuffer = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
-
-    info.imageType = VK_IMAGE_TYPE_2D;
-    info.format = TARGET_FORMAT;
-    info.extent.width = w;
-    info.extent.height = h;
-    info.extent.depth = info.mipLevels = info.arrayLayers = 1;
-    info.samples = VK_SAMPLE_COUNT_1_BIT;
-    info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-               | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    if(!vk_check(vkCreateImage(vk.device, &info, NULL, &image->image), "vkCreateImage"))
-        return GPU_FALSE;
-    vkGetImageMemoryRequirements(vk.device, image->image, &req);
-    alloc.allocationSize = req.size;
-    alloc.memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if(!vk_check(vkAllocateMemory(vk.device, &alloc, NULL, &image->memory), "vkAllocateMemory")
-       || !vk_check(vkBindImageMemory(vk.device, image->image, image->memory, 0), "vkBindImageMemory"))
-        return GPU_FALSE;
-    view.image = image->image;
-    view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    view.format = TARGET_FORMAT;
-    view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    view.subresourceRange.levelCount = view.subresourceRange.layerCount = 1;
-    if(!vk_check(vkCreateImageView(vk.device, &view, NULL, &image->view), "vkCreateImageView"))
-        return GPU_FALSE;
-    framebuffer.renderPass = vk.pass;
-    framebuffer.attachmentCount = 1;
-    framebuffer.pAttachments = &image->view;
-    framebuffer.width = w;
-    framebuffer.height = h;
-    framebuffer.layers = 1;
-    image->w = w;
-    image->h = h;
-    return vk_check(vkCreateFramebuffer(vk.device, &framebuffer, NULL, &image->framebuffer), "vkCreateFramebuffer");
-}
+/* ---------------------------------------------------------------- swapchain */
 
 static VkPresentModeKHR choose_present_mode(VkSurfaceKHR surface, GPU_InitFlagEnum flags)
 {
@@ -579,22 +537,11 @@ static GPU_bool resize_screen(GPU_Target* target)
     SDL_Vulkan_GetDrawableSize(cdata->window, &context->drawable_w, &context->drawable_h);
     if(context->drawable_w < 1 || context->drawable_h < 1)
         return GPU_TRUE;
-    if(context->drawable_w != cdata->screen.w || context->drawable_h != cdata->screen.h)
+    if(context->drawable_w != cdata->screen.res.w || context->drawable_h != cdata->screen.res.h)
     {
-        VkClearAttachment clear = { VK_IMAGE_ASPECT_COLOR_BIT, 0, { { { 0 } } } };
-        VkClearRect rect = { { { 0, 0 }, { 0, 0 } }, 0, 1 };
-
-        // Nothing recorded may still refer to the old image
-        if(vk.recording)
-            submit(VK_NULL_HANDLE, VK_NULL_HANDLE);
-        vkDeviceWaitIdle(vk.device);
-        destroy_image(&cdata->screen);
-        if(!create_image(&cdata->screen, context->drawable_w, context->drawable_h))
+        retire_tex_resources(&cdata->screen);
+        if(!create_resources(&cdata->screen.res, context->drawable_w, context->drawable_h, 1))
             return GPU_FALSE;
-        begin_pass(&cdata->screen);
-        rect.rect.extent.width = cdata->screen.w;
-        rect.rect.extent.height = cdata->screen.h;
-        vkCmdClearAttachments(commands(), 1, &clear, 1, &rect);
     }
     if(!target->using_virtual_resolution)
     {
@@ -607,28 +554,40 @@ static GPU_bool resize_screen(GPU_Target* target)
     return GPU_TRUE;
 }
 
-static VkImageData* target_image(GPU_Target* target)
+static VkTex* target_tex(GPU_Target* target)
 {
-    if(target == NULL || target->context == NULL)
-        return NULL;  // Image targets are not implemented yet
-    return &((VkContextData*)target->context->data)->screen;
+    if(target == NULL)
+        return NULL;
+    if(target->image != NULL)
+        return (VkTex*)target->image->data;
+    return target->context != NULL ? &((VkContextData*)target->context->data)->screen : NULL;
 }
 
-// The clip rect of the target in pixels of its image
-static VkRect2D clip_area(GPU_Renderer* renderer, GPU_Target* target, const VkImageData* image)
+// The clip rect of the target in pixels of its image, as the GL renderers compute it
+static VkRect2D clip_area(GPU_Renderer* renderer, GPU_Target* target, const VkTex* tex)
 {
     VkRect2D area;
-    int x0 = 0, y0 = 0, x1 = image->w, y1 = image->h;
+    int x0 = 0, y0 = 0, x1 = tex->res.w, y1 = tex->res.h;
 
     if(target->use_clip_rect)
     {
-        float fx = target->context != NULL ? (float)target->context->drawable_w / target->w : 1.0f;
-        float fy = target->context != NULL ? (float)target->context->drawable_h / target->h : 1.0f;
-        float y = renderer->coordinate_mode ? target->h - (target->clip_rect.y + target->clip_rect.h) : target->clip_rect.y;
-        x0 = SDL_max((int)(target->clip_rect.x * fx), 0);
-        y0 = SDL_max((int)(y * fy), 0);
-        x1 = SDL_min((int)(target->clip_rect.x * fx) + (int)(target->clip_rect.w * fx), image->w);
-        y1 = SDL_min((int)(y * fy) + (int)(target->clip_rect.h * fy), image->h);
+        int x = (int)target->clip_rect.x, y = (int)target->clip_rect.y;
+        int w = (int)target->clip_rect.w, h = (int)target->clip_rect.h;
+        if(target->context != NULL)
+        {
+            GPU_Target* screen = renderer->current_context_target;
+            float fx = (float)screen->context->drawable_w / screen->w;
+            float fy = (float)screen->context->drawable_h / screen->h;
+            float top = renderer->coordinate_mode == 0 ? screen->h - (target->clip_rect.y + target->clip_rect.h) : target->clip_rect.y;
+            x = (int)(target->clip_rect.x * fx);
+            y = (int)(top * fy);
+            w = (int)(target->clip_rect.w * fx);
+            h = (int)(target->clip_rect.h * fy);
+        }
+        x0 = SDL_max(x, 0);
+        y0 = SDL_max(y, 0);
+        x1 = SDL_min(x + w, tex->res.w);
+        y1 = SDL_min(y + h, tex->res.h);
     }
     area.offset.x = x0;
     area.offset.y = y0;
@@ -645,11 +604,13 @@ static void destroy_window_target(GPU_Target* target)
     GPU_RemoveWindowMappingByTarget(target);
     if(vk.device != VK_NULL_HANDLE)
     {
+        flush_batch();
         if(vk.recording)
             submit(VK_NULL_HANDLE, VK_NULL_HANDLE);
         vkDeviceWaitIdle(vk.device);
         destroy_swapchain(cdata);
-        destroy_image(&cdata->screen);
+        retire_set(&cdata->screen);
+        destroy_resources(&cdata->screen.res);
     }
     if(cdata->surface != VK_NULL_HANDLE)
         vkDestroySurfaceKHR(vk.instance, cdata->surface, NULL);
@@ -691,7 +652,7 @@ static GPU_Target* SDLCALL vk_CreateTargetFromWindow(GPU_Renderer* renderer, Uin
 
     if((vk.instance == VK_NULL_HANDLE && !create_instance(window))
        || !SDL_Vulkan_CreateSurface(window, vk.instance, &cdata->surface)
-       || (vk.device == VK_NULL_HANDLE && !(create_device(cdata->surface) && create_frames() && create_render_pass())))
+       || (vk.device == VK_NULL_HANDLE && !(create_device(cdata->surface) && create_frames() && create_render_pass() && create_draw_resources())))
     {
         GPU_PushErrorCode("GPU_CreateTargetFromWindow", GPU_ERROR_BACKEND_ERROR, "Failed to initialize Vulkan: %s", SDL_GetError());
         destroy_window_target(target);
@@ -730,7 +691,9 @@ static GPU_Target* SDLCALL vk_Init(GPU_Renderer* renderer, GPU_RendererID render
 
     renderer->requested_id = renderer_request;
     renderer->GPU_init_flags = GPU_GetPreInitFlags();
-    renderer->enabled_features = GPU_FEATURE_NON_POWER_OF_TWO;
+    renderer->enabled_features = GPU_FEATURE_NON_POWER_OF_TWO | GPU_FEATURE_RENDER_TARGETS | GPU_FEATURE_BLEND_EQUATIONS
+                               | GPU_FEATURE_BLEND_FUNC_SEPARATE | GPU_FEATURE_BLEND_EQUATIONS_SEPARATE
+                               | GPU_FEATURE_WRAP_REPEAT_MIRRORED;
 
     if(SDL_Vulkan_LoadLibrary(NULL) != 0)
     {
@@ -791,21 +754,33 @@ static void SDLCALL vk_ResetRendererState(GPU_Renderer* renderer)
 
 static void SDLCALL vk_FlushBlitBuffer(GPU_Renderer* renderer)
 {
-    (void)renderer;  // Commands are recorded as they arrive
+    (void)renderer;
+    flush_batch();
 }
 
 static void SDLCALL vk_FreeTarget(GPU_Renderer* renderer, GPU_Target* target)
 {
-    if(target == NULL || target->context == NULL)
+    if(target == NULL)
         return;
     if(target->refcount > 1)
     {
         target->refcount--;
         return;
     }
-    if(target == renderer->current_context_target)
-        renderer->current_context_target = NULL;
-    destroy_window_target(target);
+    flush_batch();
+    if(target->context != NULL)
+    {
+        if(target == renderer->current_context_target)
+            renderer->current_context_target = NULL;
+        destroy_window_target(target);
+        return;
+    }
+    if(target->image != NULL && target->image->target == target)
+        target->image->target = NULL;
+    GPU_ClearMatrixStack(&target->projection_matrix);
+    GPU_ClearMatrixStack(&target->view_matrix);
+    GPU_ClearMatrixStack(&target->model_matrix);
+    SDL_free(target);
 }
 
 static void SDLCALL vk_Quit(GPU_Renderer* renderer)
@@ -820,6 +795,7 @@ static GPU_bool SDLCALL vk_SetWindowResolution(GPU_Renderer* renderer, Uint16 w,
 
     if(target == NULL)
         return GPU_FALSE;
+    flush_batch();
     SDL_SetWindowSize(((VkContextData*)target->context->data)->window, w, h);
     target->using_virtual_resolution = GPU_FALSE;
     target->use_clip_rect = GPU_FALSE;
@@ -839,6 +815,7 @@ static GPU_bool SDLCALL vk_SetFullscreen(GPU_Renderer* renderer, GPU_bool enable
 
     if(enable_fullscreen)
         flags = use_desktop_resolution ? SDL_WINDOW_FULLSCREEN_DESKTOP : SDL_WINDOW_FULLSCREEN;
+    flush_batch();
     if(SDL_SetWindowFullscreen(window, flags) >= 0)
     {
         is_fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
@@ -863,6 +840,7 @@ static void SDLCALL vk_SetVirtualResolution(GPU_Renderer* renderer, GPU_Target* 
     (void)renderer;
     if(target == NULL)
         return;
+    flush_batch();
     target->w = w;
     target->h = h;
     target->using_virtual_resolution = GPU_TRUE;
@@ -874,6 +852,7 @@ static void SDLCALL vk_UnsetVirtualResolution(GPU_Renderer* renderer, GPU_Target
     (void)renderer;
     if(target == NULL)
         return;
+    flush_batch();
     target->w = target->base_w;
     target->h = target->base_h;
     target->using_virtual_resolution = GPU_FALSE;
@@ -889,6 +868,7 @@ static GPU_Camera SDLCALL vk_SetCamera(GPU_Renderer* renderer, GPU_Target* targe
         GPU_PushErrorCode("GPU_SetCamera", GPU_ERROR_NULL_ARGUMENT, "target");
         return GPU_GetDefaultCamera();
     }
+    flush_batch();
     old = target->camera;
     target->camera = cam != NULL ? *cam : GPU_GetDefaultCamera();
     return old;
@@ -900,6 +880,7 @@ static GPU_Rect SDLCALL vk_SetClip(GPU_Renderer* renderer, GPU_Target* target, S
     (void)renderer;
     if(target == NULL)
         return old;
+    flush_batch();
     target->use_clip_rect = GPU_TRUE;
     old = target->clip_rect;
     target->clip_rect = GPU_MakeRect(x, y, w, h);
@@ -909,6 +890,7 @@ static GPU_Rect SDLCALL vk_SetClip(GPU_Renderer* renderer, GPU_Target* target, S
 static void SDLCALL vk_UnsetClip(GPU_Renderer* renderer, GPU_Target* target)
 {
     (void)renderer;
+    flush_batch();
     if(target != NULL)
         target->use_clip_rect = GPU_FALSE;
 }
@@ -930,20 +912,19 @@ static float SDLCALL vk_GetLineThickness(GPU_Renderer* renderer)
 
 static void SDLCALL vk_ClearRGBA(GPU_Renderer* renderer, GPU_Target* target, Uint8 r, Uint8 g, Uint8 b, Uint8 a)
 {
-    VkImageData* image = target_image(target);
+    VkTex* tex = target_tex(target);
     VkClearAttachment clear = { VK_IMAGE_ASPECT_COLOR_BIT, 0, { { { r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f } } } };
     VkClearRect rect = { { { 0, 0 }, { 0, 0 } }, 0, 1 };
 
-    if(image == NULL || image->image == VK_NULL_HANDLE)
-    {
-        if(target != NULL && target->context == NULL)
-            GPU_PushErrorCode("GPU_ClearRGBA", GPU_ERROR_UNSUPPORTED_FUNCTION, "Image targets are not implemented by the Vulkan renderer yet.");
+    if(tex == NULL || tex->res.image == VK_NULL_HANDLE)
         return;
-    }
-    rect.rect = clip_area(renderer, target, image);
+    if(tex->opaque)
+        clear.clearValue.color.float32[3] = 1.0f;
+    flush_batch();
+    rect.rect = clip_area(renderer, target, tex);
     if(rect.rect.extent.width == 0 || rect.rect.extent.height == 0)
         return;
-    begin_pass(image);
+    begin_pass(tex);
     vkCmdClearAttachments(commands(), 1, &clear, 1, &rect);
 }
 
@@ -962,7 +943,8 @@ static void SDLCALL vk_Flip(GPU_Renderer* renderer, GPU_Target* target)
     cdata = (VkContextData*)target->context->data;
 
     SDL_Vulkan_GetDrawableSize(cdata->window, &w, &h);
-    if(w < 1 || h < 1 || cdata->screen.image == VK_NULL_HANDLE)
+    flush_batch();
+    if(w < 1 || h < 1 || cdata->screen.res.image == VK_NULL_HANDLE)
         return;  // Minimized
     if(cdata->swapchain == VK_NULL_HANDLE || (Uint32)w != cdata->extent.width || (Uint32)h != cdata->extent.height)
     {
@@ -983,20 +965,17 @@ static void SDLCALL vk_Flip(GPU_Renderer* renderer, GPU_Target* target)
         return;
 
     end_pass();
-    prepare_image(&cdata->screen);
-    image_barrier(cdata->screen.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     image_barrier(cdata->images[index], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     region.srcSubresource.aspectMask = region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     region.srcSubresource.layerCount = region.dstSubresource.layerCount = 1;
-    region.srcOffsets[1].x = cdata->screen.w;
-    region.srcOffsets[1].y = cdata->screen.h;
+    region.srcOffsets[0].y = cdata->screen.res.h;  // Rows are stored bottom to top
+    region.srcOffsets[1].x = cdata->screen.res.w;
     region.dstOffsets[1].x = (int)cdata->extent.width;
     region.dstOffsets[1].y = (int)cdata->extent.height;
     region.srcOffsets[1].z = region.dstOffsets[1].z = 1;
-    vkCmdBlitImage(commands(), cdata->screen.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    vkCmdBlitImage(commands(), cdata->screen.res.image, VK_IMAGE_LAYOUT_GENERAL,
                    cdata->images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_LINEAR);
     image_barrier(cdata->images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-    image_barrier(cdata->screen.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if(!submit(f->acquired, cdata->rendered[index]))
         return;
 
@@ -1013,64 +992,7 @@ static void SDLCALL vk_Flip(GPU_Renderer* renderer, GPU_Target* target)
         vk_check(result, "vkQueuePresentKHR");
 }
 
-// Copies the screen image to a new RGBA surface. Waits for the GPU.
-static SDL_Surface* SDLCALL vk_CopySurfaceFromTarget(GPU_Renderer* renderer, GPU_Target* target)
-{
-    VkImageData* image = target_image(target);
-    VkBufferCreateInfo info = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-    VkMemoryAllocateInfo alloc = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
-    VkMemoryRequirements req;
-    VkBufferImageCopy region = { 0 };
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    SDL_Surface* surface = NULL;
-    void* data;
-    int y, type;
-
-    (void)renderer;
-    if(image == NULL || image->image == VK_NULL_HANDLE)
-    {
-        GPU_PushErrorCode("GPU_CopySurfaceFromTarget", GPU_ERROR_UNSUPPORTED_FUNCTION, "Only the window target is implemented by the Vulkan renderer yet.");
-        return NULL;
-    }
-
-    info.size = (VkDeviceSize)image->w * image->h * 4;
-    info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    if(!vk_check(vkCreateBuffer(vk.device, &info, NULL, &buffer), "vkCreateBuffer"))
-        return NULL;
-    vkGetBufferMemoryRequirements(vk.device, buffer, &req);
-    alloc.allocationSize = req.size;
-    type = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-    if(type < 0)
-        type = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    alloc.memoryTypeIndex = type;
-    if(vk_check(vkAllocateMemory(vk.device, &alloc, NULL, &memory), "vkAllocateMemory")
-       && vk_check(vkBindBufferMemory(vk.device, buffer, memory, 0), "vkBindBufferMemory"))
-    {
-        commands();
-        end_pass();
-        prepare_image(image);
-        image_barrier(image->image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        region.imageSubresource.layerCount = 1;
-        region.imageExtent.width = image->w;
-        region.imageExtent.height = image->h;
-        region.imageExtent.depth = 1;
-        vkCmdCopyImageToBuffer(commands(), image->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &region);
-        image_barrier(image->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        if(submit(VK_NULL_HANDLE, VK_NULL_HANDLE) && vk_check(vkQueueWaitIdle(vk.queue), "vkQueueWaitIdle")
-           && vk_check(vkMapMemory(vk.device, memory, 0, VK_WHOLE_SIZE, 0, &data), "vkMapMemory"))
-        {
-            surface = SDL_CreateRGBSurfaceWithFormat(0, image->w, image->h, 32, SDL_PIXELFORMAT_RGBA32);
-            for(y = 0; surface != NULL && y < image->h; y++)
-                memcpy((Uint8*)surface->pixels + y * surface->pitch, (Uint8*)data + (size_t)y * image->w * 4, (size_t)image->w * 4);
-            vkUnmapMemory(vk.device, memory);
-        }
-    }
-    vkDestroyBuffer(vk.device, buffer, NULL);
-    vkFreeMemory(vk.device, memory, NULL);
-    return surface;
-}
+#include "renderer_Vulkan_api.inl"
 
 #include "renderer_Vulkan_stubs.inl"
 
@@ -1096,6 +1018,10 @@ GPU_Renderer* GPU_CreateRenderer_Vulkan(GPU_RendererID request)
     SET(FlushBlitBuffer); SET(FreeTarget); SET(Quit); SET(SetWindowResolution); SET(SetFullscreen);
     SET(SetVirtualResolution); SET(UnsetVirtualResolution); SET(SetCamera); SET(SetClip); SET(UnsetClip);
     SET(SetLineThickness); SET(GetLineThickness); SET(ClearRGBA); SET(Flip); SET(CopySurfaceFromTarget);
+    SET(CreateImage); SET(CreateAliasImage); SET(CopyImage); SET(UpdateImage); SET(UpdateImageBytes); SET(ReplaceImage);
+    SET(CopyImageFromSurface); SET(CopyImageFromTarget); SET(CopySurfaceFromImage); SET(SaveImage); SET(FreeImage);
+    SET(GetTarget); SET(GetPixel); SET(SetImageFilter); SET(SetWrapMode); SET(GenerateMipmaps);
+    SET(Blit); SET(BlitRotate); SET(BlitScale); SET(BlitTransform); SET(BlitTransformX); SET(PrimitiveBatchV);
     #undef SET
     return renderer;
 }
