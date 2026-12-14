@@ -5,8 +5,9 @@
    on flip: its contents survive the flip, can be read back and use the same format as
    any other image.  Commands are recorded into one command buffer per frame.
 
-   Images store their rows in the same order as OpenGL (the window is flipped when it
-   is presented), so matrices, viewports and clip rects work as in the GL renderers.
+   Image targets store their rows in the same order as OpenGL.  The window image is
+   stored upright: its viewport, clip rect and matrix are mirrored, so that the GPU
+   rasterizes it as the GL drivers do and edge pixels match.
    All images stay in VK_IMAGE_LAYOUT_GENERAL. */
 
 #include "SDL_gpu.h"
@@ -126,12 +127,27 @@ typedef struct VkFrame
 
 typedef struct VkPipelineKey
 {
-    int textured, topology, blending, opaque;
+    int textured, topology, blending, opaque, compact;
     int source_color, dest_color, source_alpha, dest_alpha, color_equation, alpha_equation;
 } VkPipelineKey;
 
+// Shapes waiting to be drawn, with the names that renderer_shapes_GL_common.inl uses
+typedef struct GPU_CONTEXT_DATA
+{
+    float* blit_buffer;
+    unsigned short blit_buffer_num_vertices;
+    unsigned short blit_buffer_max_num_vertices;
+    unsigned short* index_buffer;
+    unsigned int index_buffer_num_vertices;
+    unsigned int index_buffer_max_num_vertices;
+    GPU_Target* target;
+    VkPipeline pipeline;
+    GPU_Rect viewport;
+} GPU_CONTEXT_DATA;
+
 typedef struct VkContextData
 {
+    GPU_CONTEXT_DATA shapes;  // First: the shape code casts the context data to it
     SDL_Window* window;
     VkSurfaceKHR surface;
     VkSwapchainKHR swapchain;
@@ -169,6 +185,9 @@ static struct
     int num_pipelines, last_pipeline;
     VkBuffer quad_indices;
     VkDeviceMemory quad_indices_memory;
+
+    GPU_CONTEXT_DATA* shapes;  // The one with pending shapes, if any
+    GPU_Target* shape_target;
 
     // Consecutive quads with the same state, not yet recorded
     struct
@@ -361,12 +380,14 @@ static GPU_bool create_render_pass(void)
 
 
 static void flush_batch(void);
+static void flush_shapes(void);
 static VkTex* target_tex(GPU_Target* target);
 static VkRect2D clip_area(GPU_Renderer* renderer, GPU_Target* target, const VkTex* tex);
 static void SDLCALL vk_FreeTarget(GPU_Renderer* renderer, GPU_Target* target);
 
 #include "renderer_Vulkan_images.inl"
 #include "renderer_Vulkan_draw.inl"
+#include "renderer_Vulkan_shapes.inl"
 
 static void destroy_device(void)
 {
@@ -563,7 +584,7 @@ static VkTex* target_tex(GPU_Target* target)
     return target->context != NULL ? &((VkContextData*)target->context->data)->screen : NULL;
 }
 
-// The clip rect of the target in pixels of its image, as the GL renderers compute it
+// The clip rect of the target in pixels of its image
 static VkRect2D clip_area(GPU_Renderer* renderer, GPU_Target* target, const VkTex* tex)
 {
     VkRect2D area;
@@ -593,6 +614,8 @@ static VkRect2D clip_area(GPU_Renderer* renderer, GPU_Target* target, const VkTe
     area.offset.y = y0;
     area.extent.width = SDL_max(x1 - x0, 0);
     area.extent.height = SDL_max(y1 - y0, 0);
+    if(target->context != NULL)  // So far in GL rows, counted from the bottom
+        area.offset.y = tex->res.h - area.offset.y - (int)area.extent.height;
     return area;
 }
 
@@ -617,6 +640,10 @@ static void destroy_window_target(GPU_Target* target)
     GPU_ClearMatrixStack(&target->projection_matrix);
     GPU_ClearMatrixStack(&target->view_matrix);
     GPU_ClearMatrixStack(&target->model_matrix);
+    if(vk.shapes == &cdata->shapes)
+        vk.shapes = NULL;
+    SDL_free(cdata->shapes.blit_buffer);
+    SDL_free(cdata->shapes.index_buffer);
     SDL_free(cdata);
     SDL_free(target->context);
     SDL_free(target);
@@ -895,21 +922,6 @@ static void SDLCALL vk_UnsetClip(GPU_Renderer* renderer, GPU_Target* target)
         target->use_clip_rect = GPU_FALSE;
 }
 
-static float SDLCALL vk_SetLineThickness(GPU_Renderer* renderer, float thickness)
-{
-    float old;
-    if(renderer->current_context_target == NULL)
-        return 1.0f;
-    old = renderer->current_context_target->context->line_thickness;
-    renderer->current_context_target->context->line_thickness = thickness;
-    return old;
-}
-
-static float SDLCALL vk_GetLineThickness(GPU_Renderer* renderer)
-{
-    return renderer->current_context_target != NULL ? renderer->current_context_target->context->line_thickness : 1.0f;
-}
-
 static void SDLCALL vk_ClearRGBA(GPU_Renderer* renderer, GPU_Target* target, Uint8 r, Uint8 g, Uint8 b, Uint8 a)
 {
     VkTex* tex = target_tex(target);
@@ -968,8 +980,8 @@ static void SDLCALL vk_Flip(GPU_Renderer* renderer, GPU_Target* target)
     image_barrier(cdata->images[index], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     region.srcSubresource.aspectMask = region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     region.srcSubresource.layerCount = region.dstSubresource.layerCount = 1;
-    region.srcOffsets[0].y = cdata->screen.res.h;  // Rows are stored bottom to top
     region.srcOffsets[1].x = cdata->screen.res.w;
+    region.srcOffsets[1].y = cdata->screen.res.h;
     region.dstOffsets[1].x = (int)cdata->extent.width;
     region.dstOffsets[1].y = (int)cdata->extent.height;
     region.srcOffsets[1].z = region.dstOffsets[1].z = 1;
@@ -1017,12 +1029,18 @@ GPU_Renderer* GPU_CreateRenderer_Vulkan(GPU_RendererID request)
     SET(Init); SET(CreateTargetFromWindow); SET(SetAsCurrent); SET(MakeCurrent); SET(ResetRendererState);
     SET(FlushBlitBuffer); SET(FreeTarget); SET(Quit); SET(SetWindowResolution); SET(SetFullscreen);
     SET(SetVirtualResolution); SET(UnsetVirtualResolution); SET(SetCamera); SET(SetClip); SET(UnsetClip);
-    SET(SetLineThickness); SET(GetLineThickness); SET(ClearRGBA); SET(Flip); SET(CopySurfaceFromTarget);
+    SET(ClearRGBA); SET(Flip); SET(CopySurfaceFromTarget);
     SET(CreateImage); SET(CreateAliasImage); SET(CopyImage); SET(UpdateImage); SET(UpdateImageBytes); SET(ReplaceImage);
     SET(CopyImageFromSurface); SET(CopyImageFromTarget); SET(CopySurfaceFromImage); SET(SaveImage); SET(FreeImage);
     SET(GetTarget); SET(GetPixel); SET(SetImageFilter); SET(SetWrapMode); SET(GenerateMipmaps);
     SET(Blit); SET(BlitRotate); SET(BlitScale); SET(BlitTransform); SET(BlitTransformX); SET(PrimitiveBatchV);
     #undef SET
+    #define SHAPE(name) impl->name = &name
+    SHAPE(SetLineThickness); SHAPE(GetLineThickness); SHAPE(Pixel); SHAPE(Line); SHAPE(Arc); SHAPE(ArcFilled);
+    SHAPE(Circle); SHAPE(CircleFilled); SHAPE(Ellipse); SHAPE(EllipseFilled); SHAPE(Sector); SHAPE(SectorFilled);
+    SHAPE(Tri); SHAPE(TriFilled); SHAPE(Rectangle); SHAPE(RectangleFilled); SHAPE(RectangleRound);
+    SHAPE(RectangleRoundFilled); SHAPE(Polygon); SHAPE(Polyline); SHAPE(PolygonFilled);
+    #undef SHAPE
     return renderer;
 }
 

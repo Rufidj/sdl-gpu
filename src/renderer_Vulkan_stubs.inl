@@ -38,25 +38,6 @@ static void SDLCALL vk_SetAttributefv(GPU_Renderer* renderer, int location, int 
 static void SDLCALL vk_SetAttributeiv(GPU_Renderer* renderer, int location, int num_elements, int* value) { (void)renderer; (void)location; (void)num_elements; (void)value; GPU_PushErrorCode("SetAttributeiv", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
 static void SDLCALL vk_SetAttributeuiv(GPU_Renderer* renderer, int location, int num_elements, unsigned int* value) { (void)renderer; (void)location; (void)num_elements; (void)value; GPU_PushErrorCode("SetAttributeuiv", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
 static void SDLCALL vk_SetAttributeSource(GPU_Renderer* renderer, int num_values, GPU_Attribute source) { (void)renderer; (void)num_values; (void)source; GPU_PushErrorCode("SetAttributeSource", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_Pixel(GPU_Renderer* renderer, GPU_Target* target, float x, float y, SDL_Color color) { (void)renderer; (void)target; (void)x; (void)y; (void)color; GPU_PushErrorCode("Pixel", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_Line(GPU_Renderer* renderer, GPU_Target* target, float x1, float y1, float x2, float y2, SDL_Color color) { (void)renderer; (void)target; (void)x1; (void)y1; (void)x2; (void)y2; (void)color; GPU_PushErrorCode("Line", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_Arc(GPU_Renderer* renderer, GPU_Target* target, float x, float y, float radius, float start_angle, float end_angle, SDL_Color color) { (void)renderer; (void)target; (void)x; (void)y; (void)radius; (void)start_angle; (void)end_angle; (void)color; GPU_PushErrorCode("Arc", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_ArcFilled(GPU_Renderer* renderer, GPU_Target* target, float x, float y, float radius, float start_angle, float end_angle, SDL_Color color) { (void)renderer; (void)target; (void)x; (void)y; (void)radius; (void)start_angle; (void)end_angle; (void)color; GPU_PushErrorCode("ArcFilled", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_Circle(GPU_Renderer* renderer, GPU_Target* target, float x, float y, float radius, SDL_Color color) { (void)renderer; (void)target; (void)x; (void)y; (void)radius; (void)color; GPU_PushErrorCode("Circle", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_CircleFilled(GPU_Renderer* renderer, GPU_Target* target, float x, float y, float radius, SDL_Color color) { (void)renderer; (void)target; (void)x; (void)y; (void)radius; (void)color; GPU_PushErrorCode("CircleFilled", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_Ellipse(GPU_Renderer* renderer, GPU_Target* target, float x, float y, float rx, float ry, float degrees, SDL_Color color) { (void)renderer; (void)target; (void)x; (void)y; (void)rx; (void)ry; (void)degrees; (void)color; GPU_PushErrorCode("Ellipse", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_EllipseFilled(GPU_Renderer* renderer, GPU_Target* target, float x, float y, float rx, float ry, float degrees, SDL_Color color) { (void)renderer; (void)target; (void)x; (void)y; (void)rx; (void)ry; (void)degrees; (void)color; GPU_PushErrorCode("EllipseFilled", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_Sector(GPU_Renderer* renderer, GPU_Target* target, float x, float y, float inner_radius, float outer_radius, float start_angle, float end_angle, SDL_Color color) { (void)renderer; (void)target; (void)x; (void)y; (void)inner_radius; (void)outer_radius; (void)start_angle; (void)end_angle; (void)color; GPU_PushErrorCode("Sector", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_SectorFilled(GPU_Renderer* renderer, GPU_Target* target, float x, float y, float inner_radius, float outer_radius, float start_angle, float end_angle, SDL_Color color) { (void)renderer; (void)target; (void)x; (void)y; (void)inner_radius; (void)outer_radius; (void)start_angle; (void)end_angle; (void)color; GPU_PushErrorCode("SectorFilled", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_Tri(GPU_Renderer* renderer, GPU_Target* target, float x1, float y1, float x2, float y2, float x3, float y3, SDL_Color color) { (void)renderer; (void)target; (void)x1; (void)y1; (void)x2; (void)y2; (void)x3; (void)y3; (void)color; GPU_PushErrorCode("Tri", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_TriFilled(GPU_Renderer* renderer, GPU_Target* target, float x1, float y1, float x2, float y2, float x3, float y3, SDL_Color color) { (void)renderer; (void)target; (void)x1; (void)y1; (void)x2; (void)y2; (void)x3; (void)y3; (void)color; GPU_PushErrorCode("TriFilled", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_Rectangle(GPU_Renderer* renderer, GPU_Target* target, float x1, float y1, float x2, float y2, SDL_Color color) { (void)renderer; (void)target; (void)x1; (void)y1; (void)x2; (void)y2; (void)color; GPU_PushErrorCode("Rectangle", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_RectangleFilled(GPU_Renderer* renderer, GPU_Target* target, float x1, float y1, float x2, float y2, SDL_Color color) { (void)renderer; (void)target; (void)x1; (void)y1; (void)x2; (void)y2; (void)color; GPU_PushErrorCode("RectangleFilled", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_RectangleRound(GPU_Renderer* renderer, GPU_Target* target, float x1, float y1, float x2, float y2, float radius, SDL_Color color) { (void)renderer; (void)target; (void)x1; (void)y1; (void)x2; (void)y2; (void)radius; (void)color; GPU_PushErrorCode("RectangleRound", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_RectangleRoundFilled(GPU_Renderer* renderer, GPU_Target* target, float x1, float y1, float x2, float y2, float radius, SDL_Color color) { (void)renderer; (void)target; (void)x1; (void)y1; (void)x2; (void)y2; (void)radius; (void)color; GPU_PushErrorCode("RectangleRoundFilled", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_Polygon(GPU_Renderer* renderer, GPU_Target* target, unsigned int num_vertices, float* vertices, SDL_Color color) { (void)renderer; (void)target; (void)num_vertices; (void)vertices; (void)color; GPU_PushErrorCode("Polygon", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_Polyline(GPU_Renderer* renderer, GPU_Target* target, unsigned int num_vertices, float* vertices, SDL_Color color, GPU_bool close_loop) { (void)renderer; (void)target; (void)num_vertices; (void)vertices; (void)color; (void)close_loop; GPU_PushErrorCode("Polyline", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
-static void SDLCALL vk_PolygonFilled(GPU_Renderer* renderer, GPU_Target* target, unsigned int num_vertices, float* vertices, SDL_Color color) { (void)renderer; (void)target; (void)num_vertices; (void)vertices; (void)color; GPU_PushErrorCode("PolygonFilled", GPU_ERROR_UNSUPPORTED_FUNCTION, "Not implemented by the Vulkan renderer yet."); }
 
 static void vk_set_stubs(GPU_RendererImpl* impl)
 {
@@ -98,23 +79,4 @@ static void vk_set_stubs(GPU_RendererImpl* impl)
     impl->SetAttributeiv = &vk_SetAttributeiv;
     impl->SetAttributeuiv = &vk_SetAttributeuiv;
     impl->SetAttributeSource = &vk_SetAttributeSource;
-    impl->Pixel = &vk_Pixel;
-    impl->Line = &vk_Line;
-    impl->Arc = &vk_Arc;
-    impl->ArcFilled = &vk_ArcFilled;
-    impl->Circle = &vk_Circle;
-    impl->CircleFilled = &vk_CircleFilled;
-    impl->Ellipse = &vk_Ellipse;
-    impl->EllipseFilled = &vk_EllipseFilled;
-    impl->Sector = &vk_Sector;
-    impl->SectorFilled = &vk_SectorFilled;
-    impl->Tri = &vk_Tri;
-    impl->TriFilled = &vk_TriFilled;
-    impl->Rectangle = &vk_Rectangle;
-    impl->RectangleFilled = &vk_RectangleFilled;
-    impl->RectangleRound = &vk_RectangleRound;
-    impl->RectangleRoundFilled = &vk_RectangleRoundFilled;
-    impl->Polygon = &vk_Polygon;
-    impl->Polyline = &vk_Polyline;
-    impl->PolygonFilled = &vk_PolygonFilled;
 }

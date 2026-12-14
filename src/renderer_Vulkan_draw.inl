@@ -197,6 +197,13 @@ static VkPipeline create_pipeline(const VkPipelineKey* key)
     VkGraphicsPipelineCreateInfo info = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     VkPipeline pipeline = VK_NULL_HANDLE;
 
+    if(key->compact)  // The layout of the shapes: x y, s t, r g b a
+    {
+        binding.stride = 8 * sizeof(float);
+        attributes[0].format = VK_FORMAT_R32G32_SFLOAT;
+        attributes[1].offset = 2 * sizeof(float);
+        attributes[2].offset = 4 * sizeof(float);
+    }
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
     stages[0].module = vk.vertex;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -241,7 +248,7 @@ static VkPipeline create_pipeline(const VkPipelineKey* key)
 }
 
 // 'image' is NULL for shapes, which use the blend mode of the context
-static VkPipeline get_pipeline(GPU_Renderer* renderer, GPU_Image* image, GPU_Target* target, VkPrimitiveTopology topology)
+static VkPipeline get_pipeline(GPU_Renderer* renderer, GPU_Image* image, GPU_Target* target, VkPrimitiveTopology topology, GPU_bool compact)
 {
     GPU_Context* context = renderer->current_context_target->context;
     const GPU_BlendMode* mode = image != NULL ? &image->blend_mode : &context->shapes_blend_mode;
@@ -249,6 +256,7 @@ static VkPipeline get_pipeline(GPU_Renderer* renderer, GPU_Image* image, GPU_Tar
     int i;
 
     key.textured = image != NULL;
+    key.compact = compact;
     key.topology = topology;
     key.blending = image != NULL ? image->use_blending != 0 : context->shapes_use_blending != 0;
     key.opaque = target_tex(target)->opaque;
@@ -331,6 +339,13 @@ static GPU_bool record_state(GPU_Renderer* renderer, GPU_Target* target, VkPipel
     if(renderer->coordinate_mode == 0)
         viewport.y = tex->res.h - target->viewport.h - target->viewport.y;
 
+    if(target->context != NULL)  // The window is stored upright: mirror what GL would draw
+    {
+        viewport.y = tex->res.h - viewport.y - viewport.height;
+        for(i = 0; i < 4; i++)
+            mvp[i * 4 + 1] = -mvp[i * 4 + 1];
+    }
+
     begin_pass(tex);
     cmd = commands();
     vkCmdSetViewport(cmd, 0, 1, &viewport);
@@ -342,7 +357,7 @@ static GPU_bool record_state(GPU_Renderer* renderer, GPU_Target* target, VkPipel
     return GPU_TRUE;
 }
 
-static void flush_batch(void)
+static void flush_quads(void)
 {
     GPU_Target* target = vk.batch.target;
 
@@ -358,11 +373,18 @@ static void flush_batch(void)
     }
 }
 
+// Draws everything pending: only one of the two queues has something at a time
+static void flush_batch(void)
+{
+    flush_quads();
+    flush_shapes();
+}
+
 // Room for the four vertices of a textured quad, joining the pending batch when the state allows it
 static float* add_quad(GPU_Renderer* renderer, GPU_Image* image, GPU_Target* target)
 {
     VkDescriptorSet set = image_set(image);
-    VkPipeline pipeline = get_pipeline(renderer, image, target, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+    VkPipeline pipeline = get_pipeline(renderer, image, target, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, GPU_FALSE);
     VkDeviceSize size = 4 * FLOATS_PER_VERTEX * sizeof(float);  // A multiple of 16
     VkBuffer buffer;
     VkDeviceSize offset;
@@ -370,11 +392,12 @@ static float* add_quad(GPU_Renderer* renderer, GPU_Image* image, GPU_Target* tar
 
     if(vertices == NULL)
         return NULL;
+    flush_shapes();
     if(vk.batch.target != target || vk.batch.pipeline != pipeline || vk.batch.set != set || vk.batch.buffer != buffer
        || offset != vk.batch.offset + vk.batch.quads * size || vk.batch.quads >= MAX_BATCH_QUADS
        || memcmp(&vk.batch.viewport, &target->viewport, sizeof(GPU_Rect)) != 0)
     {
-        flush_batch();
+        flush_quads();
         vk.batch.target = target;
         vk.batch.pipeline = pipeline;
         vk.batch.set = set;

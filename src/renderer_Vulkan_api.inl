@@ -297,7 +297,7 @@ static void SDLCALL vk_PrimitiveBatchV(GPU_Renderer* renderer, GPU_Image* image,
 
     if(image != NULL)
         set = image_set(image);
-    pipeline = get_pipeline(renderer, image, target, topology);
+    pipeline = get_pipeline(renderer, image, target, topology, GPU_FALSE);
     if(count > 0 && record_state(renderer, target, pipeline, set))
     {
         VkCommandBuffer cmd = commands();
@@ -643,8 +643,11 @@ static SDL_Surface* SDLCALL vk_CopySurfaceFromTarget(GPU_Renderer* renderer, GPU
     data = read_pixels(tex, 0, 0, tex->res.w, tex->res.h);
     if(data != NULL)
     {
-        // Upside down with respect to the storage order, as the GL renderers return it
-        surface = make_surface(data + (size_t)(tex->res.h - 1) * tex->res.w * 4, -tex->res.w * 4, tex->res.w, tex->res.h, tex->opaque);
+        // The GL renderers return the rows of image targets bottom to top
+        if(target->context != NULL)
+            surface = make_surface(data, tex->res.w * 4, tex->res.w, tex->res.h, tex->opaque);
+        else
+            surface = make_surface(data + (size_t)(tex->res.h - 1) * tex->res.w * 4, -tex->res.w * 4, tex->res.w, tex->res.h, tex->opaque);
         SDL_free(data);
     }
     return surface;
@@ -716,7 +719,8 @@ static SDL_Color SDLCALL vk_GetPixel(GPU_Renderer* renderer, GPU_Target* target,
     if(tex == NULL || x >= tex->res.w || y >= tex->res.h)
         return result;
     flush_batch();
-    data = read_pixels(tex, x, y, 1, 1);  // Row order of the storage, like glReadPixels
+    // glReadPixels counts rows from the bottom of the window
+    data = read_pixels(tex, x, target->context != NULL ? tex->res.h - 1 - y : y, 1, 1);
     if(data != NULL)
     {
         result.r = data[0];
