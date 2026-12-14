@@ -387,6 +387,7 @@ endif(BUILD_DEMOS OR BUILD_TESTS OR BUILD_TOOLS)
 
 # Build the SDL_gpu library.
 option(ENABLE_VULKAN "Build the Vulkan renderer (SDL2 only, work in progress)" OFF)
+option(VULKAN_SHADERS "Vulkan renderer: compile the shaders of the programs (needs glslang)" ON)
 if(ENABLE_VULKAN)
 	find_path(VULKAN_HEADERS_DIR vulkan/vulkan.h)
 	if(NOT VULKAN_HEADERS_DIR)
