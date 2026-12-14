@@ -145,6 +145,8 @@ GPU_Renderer* GPU_CreateRenderer_GLES_2(GPU_RendererID request);
 void GPU_FreeRenderer_GLES_2(GPU_Renderer* renderer);
 GPU_Renderer* GPU_CreateRenderer_GLES_3(GPU_RendererID request);
 void GPU_FreeRenderer_GLES_3(GPU_Renderer* renderer);
+GPU_Renderer* GPU_CreateRenderer_Vulkan(GPU_RendererID request);
+void GPU_FreeRenderer_Vulkan(GPU_Renderer* renderer);
 
 void GPU_RegisterRenderer(GPU_RendererID id, GPU_Renderer* (*create_renderer)(GPU_RendererID request), void (*free_renderer)(GPU_Renderer* renderer))
 {
@@ -176,6 +178,13 @@ void GPU_RegisterRenderer(GPU_RendererID id, GPU_Renderer* (*create_renderer)(GP
 
 void gpu_register_built_in_renderers(void)
 {
+	#ifdef SDL_GPU_ENABLE_VULKAN
+        // Never chosen by default: it has to be requested explicitly
+        GPU_RegisterRenderer(GPU_MakeRendererID("Vulkan", GPU_RENDERER_VULKAN, 1, 0),
+                             &GPU_CreateRenderer_Vulkan,
+                             &GPU_FreeRenderer_Vulkan);
+	#endif
+
 	#ifndef SDL_GPU_DISABLE_OPENGL
         #ifndef SDL_GPU_DISABLE_OPENGL_1_BASE
         GPU_RegisterRenderer(GPU_MakeRendererID("OpenGL 1 BASE", GPU_RENDERER_OPENGL_1_BASE, 1, 1),

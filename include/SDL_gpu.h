@@ -155,6 +155,7 @@ static const GPU_RendererEnum GPU_RENDERER_GLES_3 = 13;
 static const GPU_RendererEnum GPU_RENDERER_D3D9 = 21;
 static const GPU_RendererEnum GPU_RENDERER_D3D10 = 22;
 static const GPU_RendererEnum GPU_RENDERER_D3D11 = 23;
+static const GPU_RendererEnum GPU_RENDERER_VULKAN = 31;
 #define GPU_RENDERER_CUSTOM_0 1000
 
 /*! \ingroup Initialization

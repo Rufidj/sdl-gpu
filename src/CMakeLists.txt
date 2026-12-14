@@ -12,6 +12,7 @@ set(SDL_gpu_SRCS
 	renderer_GLES_1.c
 	renderer_GLES_2.c
 	renderer_GLES_3.c
+	renderer_Vulkan.c
 )
 
 set(SDL_gpu_HDRS

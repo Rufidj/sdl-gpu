@@ -386,6 +386,16 @@ if(BUILD_DEMOS OR BUILD_TESTS OR BUILD_TOOLS)
 endif(BUILD_DEMOS OR BUILD_TESTS OR BUILD_TOOLS)
 
 # Build the SDL_gpu library.
+option(ENABLE_VULKAN "Build the Vulkan renderer (SDL2 only, work in progress)" OFF)
+if(ENABLE_VULKAN)
+	find_path(VULKAN_HEADERS_DIR vulkan/vulkan.h)
+	if(NOT VULKAN_HEADERS_DIR)
+		message(FATAL_ERROR "ENABLE_VULKAN needs the Vulkan headers")
+	endif()
+	include_directories(${VULKAN_HEADERS_DIR})
+	add_definitions(-DSDL_GPU_ENABLE_VULKAN)
+endif()
+
 add_subdirectory(src)
 
 if(BUILD_DEMOS OR BUILD_TESTS OR BUILD_TOOLS)
