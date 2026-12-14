@@ -155,6 +155,7 @@ static const GPU_RendererEnum GPU_RENDERER_GLES_3 = 13;
 static const GPU_RendererEnum GPU_RENDERER_D3D9 = 21;
 static const GPU_RendererEnum GPU_RENDERER_D3D10 = 22;
 static const GPU_RendererEnum GPU_RENDERER_D3D11 = 23;
+static const GPU_RendererEnum GPU_RENDERER_VULKAN = 31;
 #define GPU_RENDERER_CUSTOM_0 1000
 
 /*! \ingroup Initialization
@@ -998,6 +999,18 @@ DECLSPEC void SDLCALL GPU_GetActiveRendererList(GPU_RendererID* renderers_array)
 
 /*! \return The current renderer */
 DECLSPEC GPU_Renderer* SDLCALL GPU_GetCurrentRenderer(void);
+
+/*! Defined when GPU_SetSwapInterval() and GPU_GetMaxTextureSize() exist */
+#define SDL_GPU_HAS_SWAP_INTERVAL 1
+
+/*! Changes vertical sync for the current renderer, with the values of SDL_GL_SetSwapInterval():
+ * 0 off, 1 on, -1 adaptive.  Works with the OpenGL renderers and with Vulkan.
+ * \return GPU_FALSE if the value is not accepted */
+DECLSPEC GPU_bool SDLCALL GPU_SetSwapInterval(int interval);
+
+/*! \return The largest width and height of an image, or 0 if the renderer does not tell
+ * (the OpenGL renderers: query GL_MAX_TEXTURE_SIZE) */
+DECLSPEC int SDLCALL GPU_GetMaxTextureSize(void);
 
 /*! Switches the current renderer to the renderer matching the given identifier. */
 DECLSPEC void SDLCALL GPU_SetCurrentRenderer(GPU_RendererID id);

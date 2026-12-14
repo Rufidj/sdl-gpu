@@ -120,6 +120,31 @@ GPU_Renderer* GPU_GetCurrentRenderer(void)
     return _gpu_current_renderer;
 }
 
+#ifdef SDL_GPU_ENABLE_VULKAN
+GPU_bool gpu_vulkan_set_swap_interval(GPU_Renderer* renderer, int interval);
+int gpu_vulkan_max_texture_size(void);
+#endif
+
+GPU_bool GPU_SetSwapInterval(int interval)
+{
+    if(_gpu_current_renderer == NULL || _gpu_current_renderer->current_context_target == NULL)
+        return GPU_FALSE;
+#ifdef SDL_GPU_ENABLE_VULKAN
+    if(_gpu_current_renderer->id.renderer == GPU_RENDERER_VULKAN)
+        return gpu_vulkan_set_swap_interval(_gpu_current_renderer, interval);
+#endif
+    return SDL_GL_SetSwapInterval(interval) == 0;
+}
+
+int GPU_GetMaxTextureSize(void)
+{
+#ifdef SDL_GPU_ENABLE_VULKAN
+    if(_gpu_current_renderer != NULL && _gpu_current_renderer->id.renderer == GPU_RENDERER_VULKAN)
+        return gpu_vulkan_max_texture_size();
+#endif
+    return 0;
+}
+
 Uint32 GPU_GetCurrentShaderProgram(void)
 {
     if(_gpu_current_renderer == NULL || _gpu_current_renderer->current_context_target == NULL)
