@@ -124,6 +124,13 @@ typedef struct ContextData_OpenGL_4
     
 	GPU_AttributeSource shader_attributes[16];
 	unsigned int attribute_VBO[16];
+
+    // Streaming of the blit buffer (renderers with SDL_GPU_USE_STREAM_BUFFER)
+    unsigned int stream_VBO;        // Big ring buffer for the vertices
+    unsigned int stream_offset;
+    unsigned int quad_IBO;          // Static 0,1,2,0,2,3... indices, uploaded once
+    int stream_locs[3];             // Attribute locations currently set up in blit_VAO
+    GPU_bool stream_attributes_set;
 } ContextData_OpenGL_4;
 
 typedef struct ImageData_OpenGL_4

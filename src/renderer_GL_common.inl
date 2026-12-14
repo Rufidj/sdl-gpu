@@ -1756,6 +1756,9 @@ static GPU_Target* CreateTargetFromWindow(GPU_Renderer* renderer, Uint32 windowI
         #if !defined(SDL_GPU_NO_VAO)
         glGenVertexArrays(1, &cdata->blit_VAO);
         glBindVertexArray(cdata->blit_VAO);
+        #ifdef SDL_GPU_USE_STREAM_BUFFER
+        cdata->stream_attributes_set = GPU_FALSE;
+        #endif
         #endif
     #endif
 
@@ -2000,6 +2003,9 @@ static void ResetRendererState(GPU_Renderer* renderer)
 
     target = renderer->current_context_target;
     cdata = (GPU_CONTEXT_DATA*)target->context->data;
+    #ifdef SDL_GPU_USE_STREAM_BUFFER
+    cdata->stream_attributes_set = GPU_FALSE;
+    #endif
 
 
     #ifndef SDL_GPU_DISABLE_SHADERS
@@ -4106,6 +4112,10 @@ static void FreeContext(GPU_Context* context)
         #ifdef SDL_GPU_USE_BUFFER_PIPELINE
         glDeleteBuffers(2, cdata->blit_VBO);
         glDeleteBuffers(1, &cdata->blit_IBO);
+        #ifdef SDL_GPU_USE_STREAM_BUFFER
+        glDeleteBuffers(1, &cdata->stream_VBO);
+        glDeleteBuffers(1, &cdata->quad_IBO);
+        #endif
         glDeleteBuffers(16, cdata->attribute_VBO);
         #if !defined(SDL_GPU_NO_VAO)
         glDeleteVertexArrays(1, &cdata->blit_VAO);
@@ -4914,6 +4924,88 @@ static void gpu_upload_modelviewprojection(GPU_Target* dest, GPU_Context* contex
 
 
 // Assumes the right format
+#ifdef SDL_GPU_USE_STREAM_BUFFER
+// Every flush used to reallocate the vertex and index buffers (glBufferData), which dominates the frame time when the
+// texture, blend mode or shader changes often.  Vertices go to a ring buffer instead, the usual quad indices are
+// uploaded only once and, when possible, the attributes are set up once and each draw selects its base vertex.
+#define GPU_STREAM_BUFFER_SIZE (8 * 1024 * 1024)
+#define GPU_STREAM_QUADS (GPU_BLIT_BUFFER_ABSOLUTE_MAX_VERTICES / 4)
+
+static unsigned short stream_quad_indices[GPU_STREAM_QUADS * 6];
+
+static GPU_bool stream_supported(void)
+{
+    return (GLEW_VERSION_3_0 || GLEW_ARB_map_buffer_range) && (GLEW_VERSION_3_2 || GLEW_ARB_draw_elements_base_vertex);
+}
+
+// Must be called with blit_VAO bound, before anything else uses it
+static void stream_release_attributes(GPU_CONTEXT_DATA* cdata)
+{
+    int i;
+    if(!cdata->stream_attributes_set)
+        return;
+    for(i = 0; i < 3; i++)
+    {
+        if(cdata->stream_locs[i] >= 0)
+            glDisableVertexAttribArray(cdata->stream_locs[i]);
+    }
+    cdata->stream_attributes_set = GPU_FALSE;
+}
+
+// Uploads one flush with blit_VAO bound. Leaves both buffers bound and returns the byte offset of the vertices.
+static unsigned int stream_upload(GPU_CONTEXT_DATA* cdata, int bytes, float* values, int index_bytes, unsigned short* indices)
+{
+    unsigned int offset;
+    void* data;
+
+    if(cdata->stream_VBO == 0)
+    {
+        static const unsigned short corners[6] = {0, 1, 2, 0, 2, 3};
+        int i;
+        for(i = 0; i < GPU_STREAM_QUADS * 6; i++)
+            stream_quad_indices[i] = (unsigned short)((i / 6) * 4 + corners[i % 6]);
+
+        glGenBuffers(1, &cdata->quad_IBO);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, cdata->quad_IBO);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(stream_quad_indices), stream_quad_indices, GL_STATIC_DRAW);
+
+        glGenBuffers(1, &cdata->stream_VBO);
+        glBindBuffer(GL_ARRAY_BUFFER, cdata->stream_VBO);
+        glBufferData(GL_ARRAY_BUFFER, GPU_STREAM_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+        cdata->stream_offset = 0;
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, cdata->stream_VBO);
+    if(cdata->stream_offset + (unsigned int)bytes > GPU_STREAM_BUFFER_SIZE)
+    {
+        // Full: orphan it, the driver keeps the old storage alive while the GPU uses it
+        glBufferData(GL_ARRAY_BUFFER, GPU_STREAM_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+        cdata->stream_offset = 0;
+    }
+    offset = cdata->stream_offset;
+    data = glMapBufferRange(GL_ARRAY_BUFFER, offset, bytes, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
+    if(data != NULL)
+    {
+        memcpy(data, values, bytes);
+        glUnmapBuffer(GL_ARRAY_BUFFER);
+    }
+    else
+        glBufferSubData(GL_ARRAY_BUFFER, offset, bytes, values);
+    // Keep the next offset a multiple of the vertex stride
+    cdata->stream_offset += ((unsigned int)bytes + 63u) & ~63u;
+
+    // Shapes and triangle batches have their own indices; plain sprites do not
+    if(index_bytes <= (int)sizeof(stream_quad_indices) && memcmp(indices, stream_quad_indices, index_bytes) == 0)
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, cdata->quad_IBO);
+    else
+    {
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, cdata->blit_IBO);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, index_bytes, indices, GL_DYNAMIC_DRAW);
+    }
+    return offset;
+}
+#endif
+
 static void PrimitiveBatchV(GPU_Renderer* renderer, GPU_Image* image, GPU_Target* target, GPU_PrimitiveEnum primitive_type, unsigned short num_vertices, void* values, unsigned int num_indices, unsigned short* indices, GPU_BatchFlagEnum flags)
 {
     GPU_Context* context;
@@ -5176,6 +5268,9 @@ static void PrimitiveBatchV(GPU_Renderer* renderer, GPU_Image* image, GPU_Target
         // Update the vertex array object's buffers
         #if !defined(SDL_GPU_NO_VAO)
         glBindVertexArray(cdata->blit_VAO);
+        #endif
+        #ifdef SDL_GPU_USE_STREAM_BUFFER
+        stream_release_attributes(cdata);
         #endif
 
         gpu_upload_modelviewprojection(target, context);
@@ -5607,6 +5702,28 @@ static void DoPartialFlush(GPU_Renderer* renderer, GPU_Target* dest, GPU_Context
 
             gpu_upload_modelviewprojection(dest, context);
 
+#ifdef SDL_GPU_USE_STREAM_BUFFER
+            GPU_bool streaming = stream_supported();
+            GPU_bool fixed_attributes = GPU_FALSE;
+            unsigned int stream_start = 0;
+            char* pointer_base = NULL;
+            if(streaming)
+            {
+                int i;
+                stream_start = stream_upload(cdata, GPU_BLIT_BUFFER_STRIDE * num_vertices, blit_buffer, (int)(sizeof(unsigned short)*num_indices), index_buffer);
+                // Custom attributes have their own buffers, which a base vertex would also shift
+                fixed_attributes = GPU_TRUE;
+                for(i = 0; i < 16; i++)
+                {
+                    if(cdata->shader_attributes[i].attribute.values != NULL && cdata->shader_attributes[i].num_values > 0)
+                        fixed_attributes = GPU_FALSE;
+                }
+                if(!fixed_attributes)
+                    pointer_base = pointer_base + stream_start;
+            }
+            else
+#endif
+            {
             // Upload blit buffer to a single buffer object
             glBindBuffer(GL_ARRAY_BUFFER, cdata->blit_VBO[cdata->blit_VBO_flop]);
             cdata->blit_VBO_flop = !cdata->blit_VBO_flop;
@@ -5614,28 +5731,60 @@ static void DoPartialFlush(GPU_Renderer* renderer, GPU_Target* dest, GPU_Context
 
             // Copy the whole blit buffer to the GPU
             submit_buffer_data(GPU_BLIT_BUFFER_STRIDE * num_vertices, blit_buffer, sizeof(unsigned short)*num_indices, index_buffer);  // Fills GPU buffer with data.
+            }
 
+
+#ifdef SDL_GPU_USE_STREAM_BUFFER
+            #define BLIT_POINTER(bytes) (pointer_base + (bytes))
+            if(!(fixed_attributes && cdata->stream_attributes_set && cdata->stream_locs[0] == context->current_shader_block.position_loc &&
+                 cdata->stream_locs[1] == context->current_shader_block.texcoord_loc && cdata->stream_locs[2] == context->current_shader_block.color_loc))
+#else
+            #define BLIT_POINTER(bytes) ((void*)(bytes))
+#endif
+            {
+#ifdef SDL_GPU_USE_STREAM_BUFFER
+                stream_release_attributes(cdata);
+#endif
             // Specify the formatting of the blit buffer
             if(context->current_shader_block.position_loc >= 0)
             {
                 glEnableVertexAttribArray(context->current_shader_block.position_loc);  // Tell GL to use client-side attribute data
-                glVertexAttribPointer(context->current_shader_block.position_loc, 2, GL_FLOAT, GL_FALSE, GPU_BLIT_BUFFER_STRIDE, 0);  // Tell how the data is formatted
+                glVertexAttribPointer(context->current_shader_block.position_loc, 2, GL_FLOAT, GL_FALSE, GPU_BLIT_BUFFER_STRIDE, BLIT_POINTER(0));  // Tell how the data is formatted
             }
             if(context->current_shader_block.texcoord_loc >= 0)
             {
                 glEnableVertexAttribArray(context->current_shader_block.texcoord_loc);
-                glVertexAttribPointer(context->current_shader_block.texcoord_loc, 2, GL_FLOAT, GL_FALSE, GPU_BLIT_BUFFER_STRIDE, (void*)(GPU_BLIT_BUFFER_TEX_COORD_OFFSET * sizeof(float)));
+                glVertexAttribPointer(context->current_shader_block.texcoord_loc, 2, GL_FLOAT, GL_FALSE, GPU_BLIT_BUFFER_STRIDE, BLIT_POINTER(GPU_BLIT_BUFFER_TEX_COORD_OFFSET * sizeof(float)));
             }
             if(context->current_shader_block.color_loc >= 0)
             {
                 glEnableVertexAttribArray(context->current_shader_block.color_loc);
-                glVertexAttribPointer(context->current_shader_block.color_loc, 4, GL_FLOAT, GL_FALSE, GPU_BLIT_BUFFER_STRIDE, (void*)(GPU_BLIT_BUFFER_COLOR_OFFSET * sizeof(float)));
+                glVertexAttribPointer(context->current_shader_block.color_loc, 4, GL_FLOAT, GL_FALSE, GPU_BLIT_BUFFER_STRIDE, BLIT_POINTER(GPU_BLIT_BUFFER_COLOR_OFFSET * sizeof(float)));
             }
+
+            }
+            #undef BLIT_POINTER
 
             upload_attribute_data(cdata, num_vertices);
 
-            glDrawElements(cdata->last_shape, num_indices, GL_UNSIGNED_SHORT, (void*)0);
+            #ifdef SDL_GPU_USE_STREAM_BUFFER
+            if(fixed_attributes)
+                glDrawElementsBaseVertex(cdata->last_shape, num_indices, GL_UNSIGNED_SHORT, (void*)0, (GLint)(stream_start / GPU_BLIT_BUFFER_STRIDE));
+            else
+#endif
+                glDrawElements(cdata->last_shape, num_indices, GL_UNSIGNED_SHORT, (void*)0);
 
+#ifdef SDL_GPU_USE_STREAM_BUFFER
+            if(fixed_attributes)
+            {
+                cdata->stream_locs[0] = context->current_shader_block.position_loc;
+                cdata->stream_locs[1] = context->current_shader_block.texcoord_loc;
+                cdata->stream_locs[2] = context->current_shader_block.color_loc;
+                cdata->stream_attributes_set = GPU_TRUE;
+            }
+            else
+#endif
+            {
             // Disable the vertex arrays again
             if(context->current_shader_block.position_loc >= 0)
                 glDisableVertexAttribArray(context->current_shader_block.position_loc);
@@ -5643,6 +5792,7 @@ static void DoPartialFlush(GPU_Renderer* renderer, GPU_Target* dest, GPU_Context
                 glDisableVertexAttribArray(context->current_shader_block.texcoord_loc);
             if(context->current_shader_block.color_loc >= 0)
                 glDisableVertexAttribArray(context->current_shader_block.color_loc);
+            }
 
             disable_attribute_data(cdata);
 
@@ -5700,6 +5850,9 @@ static void DoUntexturedFlush(GPU_Renderer* renderer, GPU_Target* dest, GPU_Cont
         // Update the vertex array object's buffers
         #if !defined(SDL_GPU_NO_VAO)
         glBindVertexArray(cdata->blit_VAO);
+        #endif
+        #ifdef SDL_GPU_USE_STREAM_BUFFER
+        stream_release_attributes(cdata);
         #endif
 
         gpu_upload_modelviewprojection(dest, context);
