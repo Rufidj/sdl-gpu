@@ -298,7 +298,7 @@ static void SDLCALL vk_PrimitiveBatchV(GPU_Renderer* renderer, GPU_Image* image,
     if(image != NULL)
         set = image_set(image);
     pipeline = get_pipeline(renderer, image, target, topology, GPU_FALSE);
-    if(count > 0 && record_state(renderer, target, pipeline, set))
+    if(count > 0 && record_state(renderer, target, pipeline, set, image))
     {
         VkCommandBuffer cmd = commands();
         vkCmdBindVertexBuffers(cmd, 0, 1, &vertex_buffer, &vertex_offset);
@@ -371,6 +371,7 @@ static void SDLCALL vk_FreeImage(GPU_Renderer* renderer, GPU_Image* image)
         return;
     }
     flush_batch();
+    forget_unit_image(image);
     if(image->target != NULL)
     {
         GPU_Target* target = image->target;

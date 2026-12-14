@@ -11,6 +11,9 @@ static GPU_bool create_module(const uint32_t* code, size_t size, VkShaderModule*
 // Layouts, shaders and the index buffer shared by all quads
 static GPU_bool create_draw_resources(void)
 {
+    static const float attribute_default[4] = { 0.0f, 0.0f, 0.0f, 1.0f };  // As in OpenGL
+    int a;
+
     VkDescriptorSetLayoutBinding binding = { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
     VkDescriptorSetLayoutCreateInfo set_layout = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     VkPushConstantRange range = { VK_SHADER_STAGE_VERTEX_BIT, 0, 16 * sizeof(float) };
@@ -33,6 +36,8 @@ static GPU_bool create_draw_resources(void)
        || !create_module(spv_untextured, sizeof(spv_untextured), &vk.untextured)
        || !create_buffer(MAX_BATCH_QUADS * 6 * sizeof(Uint16), GPU_FALSE, &vk.quad_indices, &vk.quad_indices_memory, &map))
         return GPU_FALSE;
+    for(a = 0; a < MAX_ATTRIBUTES; a++)
+        memcpy(vk.attributes[a], attribute_default, sizeof(attribute_default));
     index = (Uint16*)map;
     for(i = 0; i < MAX_BATCH_QUADS; i++, index += 6)
     {
@@ -42,6 +47,20 @@ static GPU_bool create_draw_resources(void)
         index[5] = i * 4 + 3;
     }
     return GPU_TRUE;
+}
+
+// What the pipelines do not need to wait for
+static void free_program(VkProgram* p)
+{
+    vkDestroyPipelineLayout(vk.device, p->layout, NULL);
+    vkDestroyDescriptorSetLayout(vk.device, p->sampler_layout, NULL);
+    vkDestroyDescriptorSetLayout(vk.device, p->block_layout, NULL);
+    vkDestroyShaderModule(vk.device, p->modules[0], NULL);
+    vkDestroyShaderModule(vk.device, p->modules[1], NULL);
+    vkglsl_free(&p->glsl);
+    SDL_free(p->data);
+    SDL_free(p->units);
+    SDL_free(p);
 }
 
 static void destroy_draw_resources(void)
@@ -57,6 +76,23 @@ static void destroy_draw_resources(void)
         for(x = 0; x < 3; x++)
             for(y = 0; y < 3; y++)
                 vkDestroySampler(vk.device, vk.samplers[i][x][y], NULL);
+    while(vk.programs != NULL)
+    {
+        VkProgram* next = vk.programs->next;
+        free_program(vk.programs);
+        vk.programs = next;
+    }
+    while(vk.shaders != NULL)
+    {
+        VkShader* next = vk.shaders->next;
+        SDL_free(vk.shaders->source);
+        SDL_free(vk.shaders);
+        vk.shaders = next;
+    }
+    for(i = 0; i < FRAMES_IN_FLIGHT; i++)
+        for(x = 0; x < vk.frames[i].num_shader_pools; x++)
+            vkDestroyDescriptorPool(vk.device, vk.frames[i].shader_pools[x], NULL);
+    vkglsl_shutdown();
     vkDestroyShaderModule(vk.device, vk.vertex, NULL);
     vkDestroyShaderModule(vk.device, vk.textured, NULL);
     vkDestroyShaderModule(vk.device, vk.untextured, NULL);
@@ -78,24 +114,18 @@ static VkSamplerAddressMode address_mode(GPU_WrapEnum wrap)
     return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 }
 
-// The set to sample the image with its current filter and wrap modes
-static VkDescriptorSet image_set(GPU_Image* image)
+// The sampler for the current filter and wrap modes of the image
+static VkSampler image_sampler(GPU_Image* image, int* result_key)
 {
     VkTex* tex = (VkTex*)image->data;
     // 0 nearest, 1 linear, 2 linear with nearest mipmap, 3 trilinear
     int filter = image->filter_mode == GPU_FILTER_NEAREST ? 0 :
                  tex->res.levels < 2 ? 1 : image->filter_mode == GPU_FILTER_LINEAR_MIPMAP ? 3 : 2;
     int x = image->wrap_mode_x, y = image->wrap_mode_y;
-    int key = filter * 9 + x * 3 + y;
     VkSampler* sampler = &vk.samplers[filter][x][y];
-    VkDescriptorSetAllocateInfo alloc = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-    VkDescriptorImageInfo info = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL };
-    VkWriteDescriptorSet write = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-    int i;
 
-    if(tex->set != VK_NULL_HANDLE && tex->sampler_key == key)
-        return tex->set;
-    retire_set(tex);
+    if(result_key != NULL)
+        *result_key = filter * 9 + x * 3 + y;
     if(*sampler == VK_NULL_HANDLE)
     {
         VkSamplerCreateInfo create = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
@@ -108,6 +138,25 @@ static VkDescriptorSet image_set(GPU_Image* image)
         if(!vk_check(vkCreateSampler(vk.device, &create, NULL, sampler), "vkCreateSampler"))
             return VK_NULL_HANDLE;
     }
+    return *sampler;
+}
+
+// The set to sample the image with its current filter and wrap modes
+static VkDescriptorSet image_set(GPU_Image* image)
+{
+    VkTex* tex = (VkTex*)image->data;
+    int key;
+    VkSampler sampler = image_sampler(image, &key);
+    VkDescriptorSetAllocateInfo alloc = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    VkDescriptorImageInfo info = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL };
+    VkWriteDescriptorSet write = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    int i;
+
+    if(sampler == VK_NULL_HANDLE)
+        return VK_NULL_HANDLE;
+    if(tex->set != VK_NULL_HANDLE && tex->sampler_key == key)
+        return tex->set;
+    retire_set(tex);
 
     alloc.descriptorSetCount = 1;
     alloc.pSetLayouts = &vk.set_layout;
@@ -138,7 +187,7 @@ static VkDescriptorSet image_set(GPU_Image* image)
     vk.pool_used[i]++;
     tex->set_pool = alloc.descriptorPool;
     tex->sampler_key = key;
-    info.sampler = *sampler;
+    info.sampler = sampler;
     info.imageView = tex->res.view;
     write.dstSet = tex->set;
     write.descriptorCount = 1;
@@ -196,6 +245,17 @@ static VkPipeline create_pipeline(const VkPipelineKey* key)
     VkPipelineDynamicStateCreateInfo dynamic = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
     VkGraphicsPipelineCreateInfo info = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     VkPipeline pipeline = VK_NULL_HANDLE;
+    VkVertexInputBindingDescription bindings[2];
+    VkVertexInputAttributeDescription inputs[MAX_ATTRIBUTES];
+    const VkProgram* program = NULL;
+    int i, n = 0;
+
+    if(key->program != 0)
+    {
+        for(program = vk.programs; program != NULL && (int)program->id != key->program; program = program->next) {}
+        if(program == NULL)
+            return VK_NULL_HANDLE;
+    }
 
     if(key->compact)  // The layout of the shapes: x y, s t, r g b a
     {
@@ -213,6 +273,41 @@ static VkPipeline create_pipeline(const VkPipelineKey* key)
     input.pVertexBindingDescriptions = &binding;
     input.vertexAttributeDescriptionCount = 3;
     input.pVertexAttributeDescriptions = attributes;
+    if(program != NULL)
+    {
+        // The vertex of the blits plus, as a second binding, one constant value for each other input
+        stages[0].module = program->modules[0];
+        stages[1].module = program->modules[1];
+        bindings[0] = binding;
+        bindings[1].binding = 1;
+        bindings[1].stride = sizeof(vk.attributes);
+        bindings[1].inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
+        for(i = 0; i < program->glsl.num_inputs && n < MAX_ATTRIBUTES; i++)
+        {
+            const VkGlslVar* var = &program->glsl.inputs[i];
+            VkVertexInputAttributeDescription a = { (uint32_t)var->offset, 0, VK_FORMAT_UNDEFINED, 0 };
+            if(var->offset >= MAX_ATTRIBUTES)
+                continue;
+            if(var->offset == key->position_loc)
+                a.format = attributes[0].format;
+            else if(var->offset == key->texcoord_loc && key->textured)  // Shapes have none: constant value
+                a = attributes[1], a.location = var->offset;
+            else if(var->offset == key->color_loc)
+                a = attributes[2], a.location = var->offset;
+            else
+            {
+                a.binding = 1;
+                a.format = var->kind == VKGLSL_INT ? VK_FORMAT_R32G32B32A32_SINT :
+                           var->kind == VKGLSL_UINT ? VK_FORMAT_R32G32B32A32_UINT : VK_FORMAT_R32G32B32A32_SFLOAT;
+                a.offset = var->offset * sizeof(vk.attributes[0]);
+            }
+            inputs[n++] = a;
+        }
+        input.vertexBindingDescriptionCount = 2;
+        input.pVertexBindingDescriptions = bindings;
+        input.vertexAttributeDescriptionCount = n;
+        input.pVertexAttributeDescriptions = inputs;
+    }
     assembly.topology = (VkPrimitiveTopology)key->topology;
     viewport.viewportCount = viewport.scissorCount = 1;
     raster.polygonMode = VK_POLYGON_MODE_FILL;
@@ -241,7 +336,7 @@ static VkPipeline create_pipeline(const VkPipelineKey* key)
     info.pMultisampleState = &multisample;
     info.pColorBlendState = &blend;
     info.pDynamicState = &dynamic;
-    info.layout = vk.layout;
+    info.layout = program != NULL ? program->layout : vk.layout;
     info.renderPass = vk.pass;
     vk_check(vkCreateGraphicsPipelines(vk.device, VK_NULL_HANDLE, 1, &info, NULL, &pipeline), "vkCreateGraphicsPipelines");
     return pipeline;
@@ -256,6 +351,14 @@ static VkPipeline get_pipeline(GPU_Renderer* renderer, GPU_Image* image, GPU_Tar
     int i;
 
     key.textured = image != NULL;
+    key.program = key.position_loc = key.texcoord_loc = key.color_loc = 0;
+    if(vk.program != NULL)
+    {
+        key.program = (int)vk.program->id;
+        key.position_loc = context->current_shader_block.position_loc;
+        key.texcoord_loc = context->current_shader_block.texcoord_loc;
+        key.color_loc = context->current_shader_block.color_loc;
+    }
     key.compact = compact;
     key.topology = topology;
     key.blending = image != NULL ? image->use_blending != 0 : context->shapes_use_blending != 0;
@@ -306,9 +409,121 @@ static void camera_matrix(GPU_Target* target, float* result)
         GPU_MatrixTranslate(result, -x, -y, 0);
 }
 
-// Binds the target, its viewport, clip and matrix. Returns false when nothing would be drawn.
-static GPU_bool record_state(GPU_Renderer* renderer, GPU_Target* target, VkPipeline pipeline, VkDescriptorSet set)
+// A pool of the frame with room for the two sets of a draw with shaders
+static VkDescriptorPool shader_pool(int samplers)
 {
+    VkFrame* f = &vk.frames[vk.frame];
+
+    if(f->pool_sets + 2 > SHADER_POOL_SETS || f->pool_samplers + samplers > SHADER_POOL_SAMPLERS)
+    {
+        f->shader_pool++;
+        f->pool_sets = f->pool_samplers = 0;
+    }
+    if(f->shader_pool >= MAX_DESCRIPTOR_POOLS)
+        return VK_NULL_HANDLE;
+    if(f->shader_pool == f->num_shader_pools)
+    {
+        VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, SHADER_POOL_SAMPLERS },
+                                          { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, SHADER_POOL_SETS } };
+        VkDescriptorPoolCreateInfo pool = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        pool.maxSets = SHADER_POOL_SETS;
+        pool.poolSizeCount = 2;
+        pool.pPoolSizes = sizes;
+        if(!vk_check(vkCreateDescriptorPool(vk.device, &pool, NULL, &f->shader_pools[f->shader_pool]), "vkCreateDescriptorPool"))
+            return VK_NULL_HANDLE;
+        f->num_shader_pools++;
+    }
+    f->pool_sets += 2;
+    f->pool_samplers += samplers;
+    return f->shader_pools[f->shader_pool];
+}
+
+// Uniforms, textures and constant attributes of the active program.  'image' is the one being blitted, if any.
+static GPU_bool record_program(VkProgram* p, GPU_Image* image)
+{
+    VkDescriptorSetAllocateInfo alloc = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    VkDescriptorSetLayout layouts[2];
+    VkDescriptorSet sets[2];
+    VkWriteDescriptorSet write = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    VkDescriptorBufferInfo block;
+    VkBuffer buffer, constants;
+    VkDeviceSize offset, constants_offset;
+    Uint8* map;
+    void* constants_map;
+    VkCommandBuffer cmd;
+    int i, j;
+
+    alloc.descriptorPool = shader_pool(p->num_samplers);
+    if(alloc.descriptorPool == VK_NULL_HANDLE || p->num_samplers > SHADER_POOL_SAMPLERS)
+        return GPU_FALSE;
+    layouts[0] = p->sampler_layout;
+    layouts[1] = p->block_layout;
+    alloc.descriptorSetCount = 2;
+    alloc.pSetLayouts = layouts;
+    map = (Uint8*)frame_alloc(p->glsl.block_size + vk.uniform_alignment, &buffer, &offset);
+    constants_map = frame_alloc(sizeof(vk.attributes), &constants, &constants_offset);
+    if(map == NULL || constants_map == NULL
+       || !vk_check(vkAllocateDescriptorSets(vk.device, &alloc, sets), "vkAllocateDescriptorSets"))
+        return GPU_FALSE;
+    block.buffer = buffer;
+    block.offset = (offset + vk.uniform_alignment - 1) / vk.uniform_alignment * vk.uniform_alignment;
+    block.range = p->glsl.block_size;
+    memcpy(map + (block.offset - offset), p->data, p->glsl.block_size);
+    memcpy(constants_map, vk.attributes, sizeof(vk.attributes));
+    write.dstSet = sets[1];
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    write.pBufferInfo = &block;
+    vkUpdateDescriptorSets(vk.device, 1, &write, 0, NULL);
+
+    write.dstSet = sets[0];
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pBufferInfo = NULL;
+    for(i = 0; i < p->glsl.num_uniforms; i++)
+    {
+        const VkGlslVar* var = &p->glsl.uniforms[i];
+        if(var->kind != VKGLSL_SAMPLER)
+            continue;
+        for(j = 0; j < var->count; j++)
+        {
+            int unit = var->count > 1 ? p->units[i] + j : p->units[i];
+            // As in OpenGL, unit 0 holds the image being blitted
+            GPU_Image* source = unit == 0 && image != NULL ? image : unit < MAX_TEXTURE_UNITS ? vk.units[unit] : NULL;
+            VkDescriptorImageInfo info = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL };
+            if(source != NULL)
+            {
+                info.sampler = image_sampler(source, NULL);
+                info.imageView = ((VkTex*)source->data)->res.view;
+            }
+            else
+            {
+                VkSamplerCreateInfo create = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+                if(vk.samplers[0][0][0] == VK_NULL_HANDLE)
+                {
+                    create.addressModeU = create.addressModeV = create.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+                    vk_check(vkCreateSampler(vk.device, &create, NULL, &vk.samplers[0][0][0]), "vkCreateSampler");
+                }
+                info.sampler = vk.samplers[0][0][0];
+                info.imageView = vk.black->res.view;
+            }
+            write.dstBinding = var->offset;
+            write.dstArrayElement = j;
+            write.pImageInfo = &info;
+            vkUpdateDescriptorSets(vk.device, 1, &write, 0, NULL);
+        }
+    }
+
+    cmd = commands();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p->layout, 0, 2, sets, 0, NULL);
+    vkCmdBindVertexBuffers(cmd, 1, 1, &constants, &constants_offset);
+    return GPU_TRUE;
+}
+
+// Binds the target, its viewport, clip and matrix. Returns false when nothing would be drawn.
+static GPU_bool record_state(GPU_Renderer* renderer, GPU_Target* target, VkPipeline pipeline, VkDescriptorSet set, GPU_Image* image)
+{
+    VkProgram* program = vk.program;
+
     VkTex* tex = target_tex(target);
     VkRect2D scissor = clip_area(renderer, target, tex);
     VkViewport viewport = { 0, 0, 0, 0, 0.0f, 1.0f };
@@ -329,7 +544,7 @@ static GPU_bool record_state(GPU_Renderer* renderer, GPU_Target* target, VkPipel
     else
         GPU_MultiplyAndAssign(mvp, GPU_GetTopMatrix(&target->view_matrix));
     GPU_MultiplyAndAssign(mvp, GPU_GetTopMatrix(&target->model_matrix));
-    for(i = 0; i < 4; i++)  // Depth from [-w, w] (OpenGL) to [0, w]
+    for(i = 0; program == NULL && i < 4; i++)  // Depth from [-w, w] (OpenGL) to [0, w]
         mvp[i * 4 + 2] = (mvp[i * 4 + 2] + mvp[i * 4 + 3]) * 0.5f;
 
     viewport.x = target->viewport.x;
@@ -342,8 +557,23 @@ static GPU_bool record_state(GPU_Renderer* renderer, GPU_Target* target, VkPipel
     if(target->context != NULL)  // The window is stored upright: mirror what GL would draw
     {
         viewport.y = tex->res.h - viewport.y - viewport.height;
-        for(i = 0; i < 4; i++)
+        for(i = 0; program == NULL && i < 4; i++)  // The shaders of the program do both in the vertex shader
             mvp[i * 4 + 1] = -mvp[i * 4 + 1];
+    }
+
+    if(program != NULL)
+    {
+        int location = renderer->current_context_target->context->current_shader_block.modelViewProjection_loc;
+        if(program->screen_offset >= 0)
+        {
+            float screen[4] = { 1.0f, 0.0f, 1.0f, 0.0f };
+            if(target->context != NULL)
+                screen[0] = screen[2] = -1.0f, screen[1] = (float)tex->res.h;
+            memcpy(program->data + program->screen_offset, screen, sizeof(screen));
+        }
+        if(location >= 0 && location < program->glsl.num_uniforms && program->glsl.uniforms[location].columns == 4
+           && program->glsl.uniforms[location].rows == 4)
+            memcpy(program->data + program->glsl.uniforms[location].offset, mvp, sizeof(mvp));
     }
 
     begin_pass(tex);
@@ -351,6 +581,8 @@ static GPU_bool record_state(GPU_Renderer* renderer, GPU_Target* target, VkPipel
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    if(program != NULL)
+        return record_program(program, image);
     if(set != VK_NULL_HANDLE)
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.layout, 0, 1, &set, 0, NULL);
     vkCmdPushConstants(cmd, vk.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(mvp), mvp);
@@ -364,7 +596,7 @@ static void flush_quads(void)
     if(target == NULL)
         return;
     vk.batch.target = NULL;
-    if(record_state(target->renderer, target, vk.batch.pipeline, vk.batch.set))
+    if(record_state(target->renderer, target, vk.batch.pipeline, vk.batch.set, vk.batch.image))
     {
         VkCommandBuffer cmd = commands();
         vkCmdBindVertexBuffers(cmd, 0, 1, &vk.batch.buffer, &vk.batch.offset);
@@ -395,12 +627,13 @@ static float* add_quad(GPU_Renderer* renderer, GPU_Image* image, GPU_Target* tar
     flush_shapes();
     if(vk.batch.target != target || vk.batch.pipeline != pipeline || vk.batch.set != set || vk.batch.buffer != buffer
        || offset != vk.batch.offset + vk.batch.quads * size || vk.batch.quads >= MAX_BATCH_QUADS
-       || memcmp(&vk.batch.viewport, &target->viewport, sizeof(GPU_Rect)) != 0)
+       || vk.batch.image != image || memcmp(&vk.batch.viewport, &target->viewport, sizeof(GPU_Rect)) != 0)
     {
         flush_quads();
         vk.batch.target = target;
         vk.batch.pipeline = pipeline;
         vk.batch.set = set;
+        vk.batch.image = image;
         vk.batch.viewport = target->viewport;
         vk.batch.buffer = buffer;
         vk.batch.offset = offset;

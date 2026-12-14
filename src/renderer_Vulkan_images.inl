@@ -24,6 +24,8 @@ static void collect_garbage(VkFrame* f)
                     vk.pool_used[p]--;
             }
         }
+        vkDestroyPipeline(vk.device, f->garbage[i].pipeline, NULL);
+        vkDestroyPipelineLayout(vk.device, f->garbage[i].layout, NULL);
         destroy_resources(&f->garbage[i].res);
     }
     f->num_garbage = 0;
@@ -42,6 +44,12 @@ static VkCommandBuffer commands(void)
         for(chunk = f->chunks; chunk != NULL; chunk = chunk->next)
             chunk->used = 0;
         f->chunk = f->chunks;
+        {
+            int i;
+            for(i = 0; i < f->num_shader_pools; i++)
+                vkResetDescriptorPool(vk.device, f->shader_pools[i], 0);
+            f->shader_pool = f->pool_sets = f->pool_samplers = 0;
+        }
         vkResetCommandBuffer(f->cmd, 0);
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer(f->cmd, &begin);
@@ -189,7 +197,8 @@ static GPU_bool create_buffer(VkDeviceSize size, GPU_bool readback, VkBuffer* bu
 
     info.size = size;
     info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
-               | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+               | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+               | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
     if(!vk_check(vkCreateBuffer(vk.device, &info, NULL, buffer), "vkCreateBuffer"))
         return GPU_FALSE;
     vkGetBufferMemoryRequirements(vk.device, *buffer, &req);

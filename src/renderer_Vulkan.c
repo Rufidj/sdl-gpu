@@ -27,6 +27,7 @@ void GPU_FreeRenderer_Vulkan(GPU_Renderer* renderer) { (void)renderer; }
 #include <string.h>
 #include <math.h>
 #include "renderer_Vulkan_spirv.h"
+#include "renderer_Vulkan_glsl.h"
 
 #define VK_GLOBAL_FUNCTIONS(X) X(vkCreateInstance)
 
@@ -52,7 +53,7 @@ void GPU_FreeRenderer_Vulkan(GPU_Renderer* renderer) { (void)renderer; }
     X(vkCmdDrawIndexed) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdPushConstants) X(vkCreateShaderModule) \
     X(vkDestroyShaderModule) X(vkCreateGraphicsPipelines) X(vkDestroyPipeline) X(vkCreatePipelineLayout) \
     X(vkDestroyPipelineLayout) X(vkCreateDescriptorSetLayout) X(vkDestroyDescriptorSetLayout) X(vkCreateDescriptorPool) \
-    X(vkDestroyDescriptorPool) X(vkAllocateDescriptorSets) X(vkFreeDescriptorSets) X(vkUpdateDescriptorSets) \
+    X(vkDestroyDescriptorPool) X(vkResetDescriptorPool) X(vkAllocateDescriptorSets) X(vkFreeDescriptorSets) X(vkUpdateDescriptorSets) \
     X(vkCreateSampler) X(vkDestroySampler)
 
 #define VK_DECLARE(f) static PFN_##f f;
@@ -67,6 +68,10 @@ VK_DEVICE_FUNCTIONS(VK_DECLARE)
 #define ARENA_CHUNK_SIZE (8 * 1024 * 1024)
 #define MAX_BATCH_QUADS 16383
 #define MAX_DESCRIPTOR_POOLS 64
+#define MAX_TEXTURE_UNITS 16
+#define MAX_ATTRIBUTES 16
+#define SHADER_POOL_SETS 256      // Descriptor pools of the draws with shaders
+#define SHADER_POOL_SAMPLERS 1024
 #define SETS_PER_POOL 512
 #define FLOATS_PER_VERTEX 9  // x y z, s t, r g b a
 
@@ -111,6 +116,8 @@ typedef struct VkGarbage
     VkRes res;
     VkDescriptorPool set_pool;
     VkDescriptorSet set;
+    VkPipeline pipeline;
+    VkPipelineLayout layout;
 } VkGarbage;
 
 typedef struct VkFrame
@@ -123,13 +130,39 @@ typedef struct VkFrame
     VkChunk* chunk;
     VkGarbage* garbage;
     int num_garbage, max_garbage;
+    VkDescriptorPool shader_pools[MAX_DESCRIPTOR_POOLS];  // Reset with the frame
+    int num_shader_pools, shader_pool;
+    int pool_sets, pool_samplers;  // Used in the current one
 } VkFrame;
 
 typedef struct VkPipelineKey
 {
     int textured, topology, blending, opaque, compact;
     int source_color, dest_color, source_alpha, dest_alpha, color_equation, alpha_equation;
+    int program, position_loc, texcoord_loc, color_loc;  // Zero with the default shaders
 } VkPipelineKey;
+typedef struct VkShader
+{
+    Uint32 id;
+    int stage;  // 0 vertex, 1 fragment
+    char* source;
+    struct VkShader* next;
+} VkShader;
+typedef struct VkProgram
+{
+    Uint32 id;
+    Uint32 attached[2];
+    GPU_bool too_many;
+    VkGlslProgram glsl;
+    VkShaderModule modules[2];
+    VkDescriptorSetLayout sampler_layout, block_layout;
+    VkPipelineLayout layout;  // Null until linked
+    int num_samplers;
+    Uint8* data;              // Contents of the uniform block
+    int* units;               // Texture unit of each sampler, by uniform index
+    int screen_offset;        // Of bgd_Screen in the block, or -1
+    struct VkProgram* next;
+} VkProgram;
 
 // Shapes waiting to be drawn, with the names that renderer_shapes_GL_common.inl uses
 typedef struct GPU_CONTEXT_DATA
@@ -189,6 +222,16 @@ static struct
     GPU_CONTEXT_DATA* shapes;  // The one with pending shapes, if any
     GPU_Target* shape_target;
 
+    VkShader* shaders;
+    VkProgram* programs;
+    VkProgram* program;  // Active one, or NULL for the default shaders
+    Uint32 last_id;
+    char shader_message[1024];
+    GPU_Image* units[MAX_TEXTURE_UNITS];
+    Uint32 attributes[MAX_ATTRIBUTES][4];  // Constant values of the other inputs
+    VkTex* black;                          // What an empty texture unit gives
+    VkDeviceSize uniform_alignment;
+
     // Consecutive quads with the same state, not yet recorded
     struct
     {
@@ -199,6 +242,7 @@ static struct
         VkBuffer buffer;
         VkDeviceSize offset;
         Uint32 quads;
+        GPU_Image* image;
     } batch;
     SDL_bool loaded_library;
 } vk;
@@ -308,6 +352,12 @@ static GPU_bool create_device(VkSurfaceKHR surface)
         return GPU_FALSE;
     }
 
+    {
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(vk.physical, &props);
+        vk.uniform_alignment = SDL_max(props.limits.minUniformBufferOffsetAlignment, (VkDeviceSize)1);
+    }
+
     queue.queueFamilyIndex = vk.queue_family;
     queue.queueCount = 1;
     queue.pQueuePriorities = &priority;
@@ -386,8 +436,10 @@ static VkRect2D clip_area(GPU_Renderer* renderer, GPU_Target* target, const VkTe
 static void SDLCALL vk_FreeTarget(GPU_Renderer* renderer, GPU_Target* target);
 
 #include "renderer_Vulkan_images.inl"
+static void flush_batch(void);
 #include "renderer_Vulkan_draw.inl"
 #include "renderer_Vulkan_shapes.inl"
+#include "renderer_Vulkan_shaders.inl"
 
 static void destroy_device(void)
 {
@@ -720,7 +772,7 @@ static GPU_Target* SDLCALL vk_Init(GPU_Renderer* renderer, GPU_RendererID render
     renderer->GPU_init_flags = GPU_GetPreInitFlags();
     renderer->enabled_features = GPU_FEATURE_NON_POWER_OF_TWO | GPU_FEATURE_RENDER_TARGETS | GPU_FEATURE_BLEND_EQUATIONS
                                | GPU_FEATURE_BLEND_FUNC_SEPARATE | GPU_FEATURE_BLEND_EQUATIONS_SEPARATE
-                               | GPU_FEATURE_WRAP_REPEAT_MIRRORED;
+                               | GPU_FEATURE_WRAP_REPEAT_MIRRORED | GPU_FEATURE_BASIC_SHADERS;
 
     if(SDL_Vulkan_LoadLibrary(NULL) != 0)
     {
@@ -1032,6 +1084,13 @@ GPU_Renderer* GPU_CreateRenderer_Vulkan(GPU_RendererID request)
     SET(ClearRGBA); SET(Flip); SET(CopySurfaceFromTarget);
     SET(CreateImage); SET(CreateAliasImage); SET(CopyImage); SET(UpdateImage); SET(UpdateImageBytes); SET(ReplaceImage);
     SET(CopyImageFromSurface); SET(CopyImageFromTarget); SET(CopySurfaceFromImage); SET(SaveImage); SET(FreeImage);
+    SET(CompileShader); SET(CompileShader_RW); SET(FreeShader); SET(CreateShaderProgram); SET(FreeShaderProgram);
+    SET(AttachShader); SET(DetachShader); SET(LinkShaderProgram); SET(GetShaderMessage); SET(GetAttributeLocation);
+    SET(GetUniformLocation); SET(LoadShaderBlock); SET(ActivateShaderProgram); SET(DeactivateShaderProgram);
+    SET(SetShaderBlock); SET(SetShaderImage); SET(GetUniformiv); SET(GetUniformuiv); SET(GetUniformfv);
+    SET(SetUniformi); SET(SetUniformiv); SET(SetUniformui); SET(SetUniformuiv); SET(SetUniformf); SET(SetUniformfv);
+    SET(SetUniformMatrixfv); SET(SetAttributef); SET(SetAttributei); SET(SetAttributeui); SET(SetAttributefv);
+    SET(SetAttributeiv); SET(SetAttributeuiv);
     SET(GetTarget); SET(GetPixel); SET(SetImageFilter); SET(SetWrapMode); SET(GenerateMipmaps);
     SET(Blit); SET(BlitRotate); SET(BlitScale); SET(BlitTransform); SET(BlitTransformX); SET(PrimitiveBatchV);
     #undef SET

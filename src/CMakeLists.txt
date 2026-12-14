@@ -201,6 +201,19 @@ if(BUILD_STATIC)
 endif()
 
 # These are used to create visual studio folders.
+# The Vulkan renderer compiles the shaders of the programs with glslang (C++).
+# Programs that link the static library also need those libraries.
+if(ENABLE_VULKAN)
+	find_package(glslang CONFIG REQUIRED)
+	foreach(SDL_GPU_TARGET SDL_gpu SDL_gpu_shared)
+		if(TARGET ${SDL_GPU_TARGET})
+			target_sources(${SDL_GPU_TARGET} PRIVATE renderer_Vulkan_glsl.cpp)
+			target_link_libraries(${SDL_GPU_TARGET} glslang::glslang glslang::SPIRV glslang::glslang-default-resource-limits)
+			set_target_properties(${SDL_GPU_TARGET} PROPERTIES LINKER_LANGUAGE CXX CXX_STANDARD 17)
+		endif()
+	endforeach()
+endif()
+
 source_group(Common FILES ${SDL_gpu_SRCS} ${SDL_gpu_HDRS})
 
 # Install the headers and library

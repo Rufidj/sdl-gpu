@@ -86,7 +86,7 @@ static void flush_shapes(void)
         return;
     vertices = frame_alloc((VkDeviceSize)cdata->blit_buffer_num_vertices * GPU_BLIT_BUFFER_FLOATS_PER_VERTEX * sizeof(float), &vertex_buffer, &vertex_offset);
     indices = frame_alloc((VkDeviceSize)cdata->index_buffer_num_vertices * sizeof(Uint16), &index_buffer, &index_offset);
-    if(vertices != NULL && indices != NULL && record_state(cdata->target->renderer, cdata->target, cdata->pipeline, VK_NULL_HANDLE))
+    if(vertices != NULL && indices != NULL && record_state(cdata->target->renderer, cdata->target, cdata->pipeline, VK_NULL_HANDLE, NULL))
     {
         VkCommandBuffer cmd = commands();
         memcpy(vertices, cdata->blit_buffer, (size_t)cdata->blit_buffer_num_vertices * GPU_BLIT_BUFFER_FLOATS_PER_VERTEX * sizeof(float));
