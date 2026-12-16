@@ -527,6 +527,15 @@ static void destroy_swapchain(VkContextData* cdata)
     cdata->swapchain = VK_NULL_HANDLE;
 }
 
+// Android destroys the native window when the app goes to the background: the surface has to be made again
+static void drop_surface(VkContextData* cdata)
+{
+    vkDeviceWaitIdle(vk.device);
+    destroy_swapchain(cdata);
+    vkDestroySurfaceKHR(vk.instance, cdata->surface, NULL);
+    cdata->surface = VK_NULL_HANDLE;
+}
+
 // Leaves the swapchain empty (and returns true) while the window has no area
 static GPU_bool create_swapchain(VkContextData* cdata, GPU_InitFlagEnum flags)
 {
@@ -539,6 +548,11 @@ static GPU_bool create_swapchain(VkContextData* cdata, GPU_InitFlagEnum flags)
 
     vkDeviceWaitIdle(vk.device);
     destroy_swapchain(cdata);
+    if(cdata->surface == VK_NULL_HANDLE && !SDL_Vulkan_CreateSurface(cdata->window, vk.instance, &cdata->surface))
+    {
+        cdata->surface = VK_NULL_HANDLE;
+        return GPU_FALSE;
+    }
     if(!vk_check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.physical, cdata->surface, &caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))
         return GPU_FALSE;
     vkGetPhysicalDeviceSurfaceFormatsKHR(vk.physical, cdata->surface, &num_formats, formats);
@@ -1060,6 +1074,11 @@ static void SDLCALL vk_Flip(GPU_Renderer* renderer, GPU_Target* target)
             return;
         result = vkAcquireNextImageKHR(vk.device, cdata->swapchain, UINT64_MAX, f->acquired, VK_NULL_HANDLE, &index);
     }
+    if(result == VK_ERROR_SURFACE_LOST_KHR)
+    {
+        drop_surface(cdata);  // The next frame makes a new one
+        return;
+    }
     if(!vk_check(result, "vkAcquireNextImageKHR"))
         return;
 
@@ -1087,6 +1106,8 @@ static void SDLCALL vk_Flip(GPU_Renderer* renderer, GPU_Target* target)
     vk.frame = (vk.frame + 1) % FRAMES_IN_FLIGHT;
     if(result == VK_ERROR_OUT_OF_DATE_KHR)
         create_swapchain(cdata, renderer->GPU_init_flags);
+    else if(result == VK_ERROR_SURFACE_LOST_KHR)
+        drop_surface(cdata);
     else if(result == VK_SUBOPTIMAL_KHR)
     {
         // Expected on every frame while the compositor rotates for us; recreate only if the window changed size
