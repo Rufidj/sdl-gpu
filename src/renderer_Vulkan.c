@@ -577,7 +577,9 @@ static GPU_bool create_swapchain(VkContextData* cdata, GPU_InitFlagEnum flags)
     info.imageArrayLayers = 1;
     info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    info.preTransform = caps.currentTransform;
+    // We do not rotate what we draw: ask the compositor to do it (Android in landscape reports a 90 degree transform)
+    info.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+                        ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform;
     info.compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
                         ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
     info.presentMode = choose_present_mode(cdata->surface, flags);
@@ -1085,6 +1087,15 @@ static void SDLCALL vk_Flip(GPU_Renderer* renderer, GPU_Target* target)
     vk.frame = (vk.frame + 1) % FRAMES_IN_FLIGHT;
     if(result == VK_ERROR_OUT_OF_DATE_KHR)
         create_swapchain(cdata, renderer->GPU_init_flags);
+    else if(result == VK_SUBOPTIMAL_KHR)
+    {
+        // Expected on every frame while the compositor rotates for us; recreate only if the window changed size
+        VkSurfaceCapabilitiesKHR caps;
+        if(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.physical, cdata->surface, &caps) == VK_SUCCESS
+           && caps.currentExtent.width != 0xFFFFFFFF
+           && (caps.currentExtent.width != cdata->extent.width || caps.currentExtent.height != cdata->extent.height))
+            create_swapchain(cdata, renderer->GPU_init_flags);
+    }
     else
         vk_check(result, "vkQueuePresentKHR");
 }
