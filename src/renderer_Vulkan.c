@@ -792,6 +792,7 @@ static GPU_Target* SDLCALL vk_Init(GPU_Renderer* renderer, GPU_RendererID render
 {
     SDL_Window* window;
     GPU_Target* target;
+    SDL_bool own_window = SDL_FALSE;
 
     renderer->requested_id = renderer_request;
     renderer->GPU_init_flags = GPU_GetPreInitFlags();
@@ -820,6 +821,7 @@ static GPU_Target* SDLCALL vk_Init(GPU_Renderer* renderer, GPU_RendererID render
             return NULL;
         }
         GPU_SetInitWindow(SDL_GetWindowID(window));
+        own_window = SDL_TRUE;
     }
     renderer->SDL_init_flags = SDL_flags;
 
@@ -827,6 +829,12 @@ static GPU_Target* SDLCALL vk_Init(GPU_Renderer* renderer, GPU_RendererID render
     if(target == NULL)
     {
         destroy_device();
+        // A Vulkan window cannot take a GL context: drop it so that a fallback renderer creates its own
+        if(own_window)
+        {
+            SDL_DestroyWindow(window);
+            GPU_SetInitWindow(0);
+        }
         return NULL;
     }
     if(!(renderer->GPU_init_flags & GPU_INIT_DISABLE_AUTO_VIRTUAL_RESOLUTION) && w != 0 && h != 0 && (w != target->w || h != target->h))
