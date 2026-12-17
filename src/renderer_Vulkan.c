@@ -203,6 +203,7 @@ static struct
     VkQueue queue;
     Uint32 queue_family;
     Uint32 api_version;  // Of the instance and the device
+    GPU_bool request_accepted;  // The device has what the request callback added
     VkRenderPass pass;
     VkFrame frames[FRAMES_IN_FLIGHT];
     int frame;
@@ -385,6 +386,7 @@ static GPU_bool create_device(VkSurfaceKHR surface)
     info.enabledExtensionCount = 1;
     info.ppEnabledExtensionNames = &extension;
     vk.device = VK_NULL_HANDLE;
+    vk.request_accepted = GPU_FALSE;
     if(request_callback != NULL)
     {
         // What a module asks for; if the device refuses it, the usual one below
@@ -397,7 +399,8 @@ static GPU_bool create_device(VkSurfaceKHR surface)
         context.api_version = vk.api_version;
         context.get_instance_proc_addr = (void (*(SDLCALL *)(void*, const char*))(void))vkGetInstanceProcAddr;
         request_callback(&context, &asked, request_userdata);
-        if(vkCreateDevice(vk.physical, &asked, NULL, &vk.device) != VK_SUCCESS)
+        vk.request_accepted = (vkCreateDevice(vk.physical, &asked, NULL, &vk.device) == VK_SUCCESS);
+        if(!vk.request_accepted)
         {
             GPU_LogWarning("Vulkan: the device does not accept the requested extensions or features, it is created without them.\n");
             vk.device = VK_NULL_HANDLE;
@@ -1184,6 +1187,7 @@ GPU_bool SDLCALL GPU_GetVulkanContext(GPU_VulkanContext* context)
     context->queue_family = vk.queue_family;
     context->api_version = vk.api_version;
     context->get_instance_proc_addr = (void (*(SDLCALL *)(void*, const char*))(void))vkGetInstanceProcAddr;
+    context->request_accepted = vk.request_accepted;
     return GPU_TRUE;
 }
 

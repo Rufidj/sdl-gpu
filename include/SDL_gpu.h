@@ -1022,6 +1022,8 @@ typedef struct GPU_VulkanContext
     Uint32 queue_family;
     Uint32 api_version;           /*!< The one the instance and the device were created with */
     void (*(SDLCALL *get_instance_proc_addr)(void* instance, const char* name))(void); /*!< vkGetInstanceProcAddr: cast it to PFN_vkGetInstanceProcAddr */
+    GPU_bool request_accepted;    /*!< GPU_TRUE if the device has what the GPU_SetVulkanDeviceRequest() callback added;
+                                       GPU_FALSE without a request, or if the device was created again without it */
 } GPU_VulkanContext;
 
 /*! Called by the Vulkan renderer just before vkCreateDevice().
@@ -1034,7 +1036,8 @@ typedef void (SDLCALL *GPU_VulkanDeviceCallback)(const GPU_VulkanContext* contex
 /*! Asks the Vulkan renderer for a newer Vulkan version and more device extensions or features.
  * Optional: without it the renderer creates Vulkan 1.0 with only the swapchain, as always.
  * Call it before GPU_InitRenderer().  The version is lowered to what the loader and the device support.
- * If the device cannot be created with the callback's changes, it is created again without them.
+ * If the device cannot be created with the callback's changes, it is created again without them
+ * (GPU_VulkanContext::request_accepted tells which).
  * \param api_version A VK_API_VERSION_* value, 0 to keep 1.0
  * \param callback NULL to add nothing */
 DECLSPEC void SDLCALL GPU_SetVulkanDeviceRequest(Uint32 api_version, GPU_VulkanDeviceCallback callback, void* userdata);
